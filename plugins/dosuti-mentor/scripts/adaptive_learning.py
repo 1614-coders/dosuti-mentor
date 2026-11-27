@@ -310,6 +310,7 @@ def _study_next(args):
             result['knowledge_map']=incomplete(str(error))
         return result
     now=course.now()
+    saved_units=[]
     suggestions=[];blocked=[];continuations=[];returning_states={};by_unit=unit_learning.journals_by_unit(journal)
     for unit in units.values():
         selected_journal=by_unit[unit['id']]
@@ -317,10 +318,22 @@ def _study_next(args):
         if result['blocked']:blocked.append(dict(unit=unit['id'],reason='review_sources',details=unit['reasons']));continue
         view=unit_learning.view(args,unit,selected_journal)
         returning_states[unit['id']]=dict(criteria=result['criteria'],practice=view['practice'],evidence=result['evidence_events'])
-        if view['checkpoint']['valid'] and 'lesson_id' not in view['checkpoint']['event']['value']:continuations.append(dict(unit=unit['id'],checkpoint=view['checkpoint']))
+        # The course checkpoint is shared across chats; explicit learn-unit reads retain session history.
+        latest=next((e for e in reversed(unit_learning.checkpoint_events(selected_journal))
+                     if 'lesson_id' not in e['value']),None)
+        if latest and latest['unit_sha256']==unit['content_sha256']:
+            continuations.append(dict(unit=unit['id'],revision=latest['revision'],
+                checkpoint=dict(event=latest,valid=True,reason=None)))
+        tasks=view['practice']
+        saved_units.append(dict(unit=unit['id'],title=unit['title'],unit_sha256=unit['content_sha256'],
+            criteria=view['criteria'],all_criteria_demonstrated=view['all_criteria_demonstrated'],practice=tasks[-10:],
+            practice_count=len(tasks),practice_truncated=len(tasks)>10,
+            last_revision=max((e['revision'] for e in selected_journal['events']),default=0)))
         for action in result['next_actions']:
             suggestions.append(dict(unit=unit['id'],unit_sha256=unit['content_sha256'],prerequisites=unit['prerequisites'],**action))
     continuations.extend(row for row in unit_learning.lesson_continuations(units,journal) if row.get('lesson_id') and row['valid'])
+    continuations.sort(key=lambda row:row.get('revision',0),reverse=True)
+    saved_units.sort(key=lambda row:row['last_revision'],reverse=True)
     suggestions.sort(key=lambda r:(r['priority'],r['unit'],r['criterion']))
     intent_view=intent(args)
     roadmap=roadmap_recommendations(intent_view,units,journal,now)
@@ -335,6 +348,7 @@ def _study_next(args):
     roadmap['truncated']=len(roadmap['recommendations'])>limit
     roadmap['recommendations']=roadmap['recommendations'][:limit]
     result=dict(valid=valid,profile=getattr(args,'profile','default'),session=session,journal_revision=journal['revision'],as_of=now,learning_intent=intent_view,learning_progress=intent_view['learning_progress'],
+                saved_units=saved_units[:limit],saved_unit_count=len(saved_units),saved_units_truncated=len(saved_units)>limit,
                 recommendations=suggestions[:limit],recommendation_count=len(suggestions),truncated=len(suggestions)>limit,
                 blocked=blocked[:limit],blocked_count=len(blocked),continuations=continuations[:limit],continuation_count=len(continuations),
                 roadmap=roadmap,returning=returning,policy=policy(),verification='read_only_suggestions_not_automatic_curriculum_or_grading')

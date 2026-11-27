@@ -764,7 +764,7 @@ def make_portable(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ['init', 'add-lesson', 'attach', 'prepare', 'progress', 'bind', 'status', 'context', 'frame', 'scan-screen', 'diff-code', 'history', 'make-portable', 'settings', 'resume', 'topic', 'search', 'project-map', 'resource', 'code-stage', 'term-note', 'storage-report', 'download-plan', 'doctor', 'cleanup-plan', 'cleanup-progress', 'cleanup-job', 'fragments', 'intent', 'diagnostic', 'unit', 'learn-unit', 'research', 'project-timeline', 'study-next', 'career', 'career-route', 'topic-queue', 'ocr-frame', 'compact', 'spoken-homework', 'preparation-status', 'preparation-step', 'preparation-cancel', 'preparation-summary', 'material-status']:
+    for name in ['init', 'add-lesson', 'attach', 'prepare', 'progress', 'bind', 'status', 'context', 'frame', 'scan-screen', 'diff-code', 'history', 'make-portable', 'settings', 'resume', 'topic', 'search', 'project-map', 'resource', 'code-stage', 'term-note', 'storage-report', 'download-plan', 'doctor', 'cleanup-plan', 'cleanup-progress', 'cleanup-job', 'fragments', 'intent', 'diagnostic', 'unit', 'learn-unit', 'research', 'project-timeline', 'study-next', 'career', 'career-route', 'program', 'topic-queue', 'ocr-frame', 'compact', 'spoken-homework', 'preparation-status', 'preparation-step', 'preparation-cancel', 'preparation-summary', 'material-status']:
         command = commands.add_parser(name)
         command.add_argument('--course', type=Path, required=True)
         from cli_output import COMMANDS
@@ -772,10 +772,10 @@ def main():
         if name in ('diagnostic','learn-unit'):
             command.add_argument('--event-revision',type=int,action='append',help='Read validated evidence by revision (repeatable)')
             command.add_argument('--history-before',type=int,help='Read an older history page; exclusive revision bound')
-        if name in ['status', 'progress', 'bind', 'context', 'history', 'settings', 'resume', 'intent', 'diagnostic', 'learn-unit', 'study-next', 'career-route', 'topic-queue', 'cleanup-progress']:
+        if name in ['status', 'progress', 'bind', 'context', 'history', 'settings', 'resume', 'intent', 'diagnostic', 'learn-unit', 'study-next', 'career-route', 'program', 'topic-queue', 'cleanup-progress']:
             command.add_argument('--profile', default='default')
             command.add_argument('--learner-home', type=Path, help='Explicit managed home for general learner preferences')
-        if name in ['status','context','resume','intent','diagnostic','learn-unit','study-next','career-route','topic-queue']:
+        if name in ['status','context','resume','intent','diagnostic','learn-unit','study-next','career-route', 'program','topic-queue']:
             command.add_argument('--session',help='Stable ID for this learning session/chat task')
         if name in ['status', 'context', 'settings', 'learn-unit']:
             command.add_argument('--profiles-dir', type=Path, help='Optional shared personal preferences directory outside plugin')
@@ -801,6 +801,11 @@ def main():
             command.add_argument('--topic-id',help='Read the complete saved answers for one queued topic')
             command.add_argument('--limit',type=int,default=10)
             command.add_argument('--queue-offset',type=int,default=0)
+        elif name == 'program':
+            command.add_argument('--program-file',type=Path)
+            command.add_argument('--expected-revision',type=int)
+            command.add_argument('--expected-unit-revision',type=int)
+            command.add_argument('--reason')
         elif name == 'career-route':
             command.add_argument('--route-file',type=Path)
             command.add_argument('--expected-revision',type=int)
@@ -1016,6 +1021,9 @@ def main():
             elif args.command=='topic-queue':
                 from topic_queue import topic_queue
                 print(json.dumps(topic_queue(args),ensure_ascii=False,indent=2))
+            elif args.command=='program':
+                from learning_program import program
+                emit(args,program(args))
             elif args.command=='career-route':
                 from career_route import route
                 print(json.dumps(route(args),ensure_ascii=False,indent=2))

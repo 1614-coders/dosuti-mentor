@@ -94,8 +94,18 @@ def bound_state(state, home, requested_profile=None):
     action = ('connection_unavailable' if state['enabled'] and state['course_status'] != 'available'
               else 'continue' if state['enabled'] else 'without_course')
     result=dict(learner_context(state, home), start_action=action)
-    if action=='continue':result['next_action']='study_next'
+    if action=='continue':
+        result['next_action']='study_next'
+        result['continuation']=continuation(result['binding'], state.get('chat'))
     return result
+
+
+def continuation(binding, chat):
+    """Read the authoritative course/profile on every entry, not a chat-local copy."""
+    from adaptive_learning import study_next
+    args=NS(course=Path(binding['course_path']),profile=binding['profile'],session=chat,
+            profiles_dir=Path(binding['profiles_dir']) if binding.get('profiles_dir') else None)
+    return study_next(args)
 
 
 def start(project=None, chat=None, home=None, *, choice=None, course=None, profile=None, expected_revision=None):
@@ -119,6 +129,8 @@ def start(project=None, chat=None, home=None, *, choice=None, course=None, profi
         raise ValueError('Learning data must stay outside the installed plugin')
     profile = profile or (explicit['binding']['profile'] if explicit and explicit.get('binding') else 'default')
     slug(profile)
+    if explicit is not None and choice is None and explicit.get('binding'):
+        return bound_state(explicit,home,requested_profile)
     location = project if explicit is not None else home
     project_key = 'project-' + hashlib.sha256(os.path.normcase(str(project)).encode('utf-8')).hexdigest()[:32] if project else 'managed-default'
     key = chat if explicit is not None else ('context-' + hashlib.sha256((project_key + ':' + chat).encode()).hexdigest()[:32] if chat else project_key)
@@ -129,6 +141,12 @@ def start(project=None, chat=None, home=None, *, choice=None, course=None, profi
     legacy = connection.status(home)
     if requested_profile is None and explicit is None and legacy.get('binding'):
         profile = legacy['binding']['profile']
+    group_key='project-group-'+hashlib.sha256((project_key+':'+profile).encode()).hexdigest()[:32]
+    if choice is None and explicit is None and chat is not None and group_key in bindings['chats']:
+        group=connection.status(location,group_key)
+        if group['enabled']:
+            group.update(chat=chat,scope='project')
+            return bound_state(group,home,requested_profile)
     if legacy.get('course_status') == 'available' and legacy['binding']['profile'] == profile:
         learner_context(legacy, home)
     from learner_preferences import read as read_shared
@@ -186,10 +204,12 @@ def start(project=None, chat=None, home=None, *, choice=None, course=None, profi
                 atomic_json(profile_path(root, profile) / 'preferences.json', dict(values={}, revision=0, onboarding='not_asked',
                     course_setup=dict(settings='pending', questions=[], pending=[])))
         result = connection.dispatch(NS(project=location, action='connect', scope='chat' if chat else 'project', chat=key if chat else None,
+            group_chat=group_key if chat and explicit is None else None,
             expected_revision=expected, course=root, profile=profile, runtime=Path(selected.get('runtime', home / 'runtime')),
             model_path=Path(selected['model_path']) if selected.get('model_path') else None,
             profiles_dir=Path(selected['profiles_dir']) if selected.get('profiles_dir') else None))
-        result = dict(learner_context(result, home), start_action='continue' if choice == 'existing' else 'new_course')
+        result = (bound_state(result,home,requested_profile) if choice=='existing'
+                  else dict(learner_context(result,home),start_action='new_course'))
         if choice == 'existing':
             result['start_message'] = 'Что именно хочешь изучать или делать в рамках этого курса в новом проекте?'
             result['next_action']='study_next'

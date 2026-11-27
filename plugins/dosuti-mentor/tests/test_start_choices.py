@@ -163,7 +163,11 @@ class StartChoices(unittest.TestCase):
             self.assertEqual(result['start_message'], 'Что именно хочешь изучать или делать в рамках этого курса в новом проекте?')
             self.assertEqual(learning_start.start(p, 'chat-a', self.home)['binding'], result['binding'])
             other = learning_start.start(p, 'chat-b', self.home)
-            self.assertEqual(other['start_action'], 'choose_course')
+            self.assertEqual(other['start_action'], 'continue')
+            self.assertEqual(other['binding']['course_path'],str(self.a.course))
+            # This fixture intentionally contains a non-JSON legacy cursor.
+            self.assertFalse(other['continuation']['valid'])
+            self.assertIn('invalid_checkpoint',other['continuation']['learning_progress']['reason'])
             changed = learning_start.start(p, 'chat-a', self.home, choice='none', expected_revision=other['revision'])
             self.assertFalse(changed['enabled'])
         self.assertEqual(progress.read_bytes(), b'preserve checkpoint')

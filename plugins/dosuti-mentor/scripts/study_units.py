@@ -258,7 +258,7 @@ def checked_units(root,data,names=None,include_contexts=True):
     return result
 
 
-def unit(args):
+def unit(args, *, sources_locked=False):
     import course
     from learning_tools import read_json
     root=course.root(args);course.read(root/'course.json')
@@ -270,7 +270,8 @@ def unit(args):
         expected=getattr(args,'expected_revision',None)
         if type(expected) is not int or expected<0:raise ValueError('Unit write requires --expected-revision')
         lock=root/'.study-units.lock';checked(lock)
-        with file_lock(lock):
+        from contextlib import nullcontext
+        with (nullcontext() if sources_locked else file_lock(lock)):
             checked(lock);data=load(root)
             if expected!=data['revision']:raise ValueError('Study units changed; read unit before writing')
             if value['id'] not in data['units'] and len(data['units'])>=MAX_UNITS:
