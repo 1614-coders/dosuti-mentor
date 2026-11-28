@@ -1,5 +1,6 @@
 """One Windows profile for both PowerShell engines; native races stay separate."""
 WINDOWS_MODULES = (
+    'test_update_check',
     'test_windows_runtime',
     'test_windows_onboarding',
     'test_platform_diagnostics',
