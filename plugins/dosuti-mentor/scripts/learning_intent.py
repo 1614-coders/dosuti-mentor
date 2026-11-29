@@ -11,6 +11,7 @@ CONTEXT_SCHEMA = 'learning_intent_v3'
 BASES_SCHEMA = 'learning_intent_v4'
 TARGETS_SCHEMA = 'learning_intent_v5'
 ALIGNMENT_SCHEMA = 'learning_intent_v6'
+PROGRAM_SCHEMA = 'learning_intent_v7'
 MAX_BYTES = 64*1024*1024
 
 
@@ -56,12 +57,20 @@ def patch_value(value, session):
         if goal.get('purpose') is not None: text(goal['purpose'], 'Goal purpose')
     if 'proposal' in value and value['proposal'] is not None:
         plan=value['proposal']
-        if not isinstance(plan,dict) or not {'summary','steps'}<=set(plan) or set(plan)-{'summary','steps','career','step_bases','adaptation_basis'}:
+        if not isinstance(plan,dict) or not {'summary','steps'}<=set(plan) or set(plan)-{'summary','steps','career','step_bases','adaptation_basis','curriculum'}:
             raise ValueError('Plan proposal requires summary and steps')
         text(plan['summary'],'Plan summary')
         if not isinstance(plan['steps'],list) or not 1<=len(plan['steps'])<=50:
             raise ValueError('Plan requires 1..50 steps')
         for step in plan['steps']: text(step,'Plan step',1000)
+        if 'curriculum' in plan:
+            from learning_program import curriculum
+            curriculum(plan['curriculum'])
+            lessons=[(m,l) for m in plan['curriculum']['modules'] for l in m['lessons']]
+            if (plan['summary']!=plan['curriculum']['goal'] or
+                    plan['steps']!=[m['title']+' / '+l['title']+' — '+l['goal'] for m,l in lessons] or
+                    plan.get('step_bases')!=[dict(unit_ids=[l['id']]) for _,l in lessons]):
+                raise ValueError('Program outline differs from its plan steps')
         if 'step_bases' in plan:validate_bases(plan)
         if 'adaptation_basis' in plan:
             basis=plan['adaptation_basis']
@@ -429,7 +438,7 @@ def load(path):
     checked(path)
     from document_store import read
     journal=read(path,dict(schema=SCHEMA,revision=0,events=[]),'learning_intent')
-    if (set(journal)!={'schema','revision','events'} or journal['schema'] not in (SCHEMA,CAREER_SCHEMA,CONTEXT_SCHEMA,BASES_SCHEMA,TARGETS_SCHEMA,ALIGNMENT_SCHEMA)
+    if (set(journal)!={'schema','revision','events'} or journal['schema'] not in (SCHEMA,CAREER_SCHEMA,CONTEXT_SCHEMA,BASES_SCHEMA,TARGETS_SCHEMA,ALIGNMENT_SCHEMA,PROGRAM_SCHEMA)
             or type(journal['revision']) is not int or journal['revision']<0
             or not isinstance(journal['events'],list) or len(journal['events'])!=journal['revision']):
         raise ValueError('Invalid learning intent journal')
@@ -444,15 +453,17 @@ def load(path):
             course.slug(event['session'])
         if journal['schema']==SCHEMA and isinstance(event['changes'],dict) and isinstance(event['changes'].get('proposal'),dict) and 'career' in event['changes']['proposal']:
             raise ValueError('Career metadata requires learning_intent_v2')
-        if journal['schema'] not in (CONTEXT_SCHEMA,BASES_SCHEMA,TARGETS_SCHEMA,ALIGNMENT_SCHEMA) and isinstance(event['changes'],dict) and 'learning_context' in event['changes']:
+        if journal['schema'] not in (CONTEXT_SCHEMA,BASES_SCHEMA,TARGETS_SCHEMA,ALIGNMENT_SCHEMA,PROGRAM_SCHEMA) and isinstance(event['changes'],dict) and 'learning_context' in event['changes']:
             raise ValueError('Learning context requires learning_intent_v3')
         proposal=event['changes'].get('proposal') if isinstance(event['changes'],dict) else None
-        if journal['schema'] not in (BASES_SCHEMA,TARGETS_SCHEMA,ALIGNMENT_SCHEMA) and isinstance(proposal,dict) and 'step_bases' in proposal:
+        if journal['schema'] not in (BASES_SCHEMA,TARGETS_SCHEMA,ALIGNMENT_SCHEMA,PROGRAM_SCHEMA) and isinstance(proposal,dict) and 'step_bases' in proposal:
             raise ValueError('Step bases require learning_intent_v4')
-        if journal['schema'] not in (TARGETS_SCHEMA,ALIGNMENT_SCHEMA) and isinstance(proposal,dict) and (has_targets(proposal) or 'adaptation_basis' in proposal):
+        if journal['schema'] not in (TARGETS_SCHEMA,ALIGNMENT_SCHEMA,PROGRAM_SCHEMA) and isinstance(proposal,dict) and (has_targets(proposal) or 'adaptation_basis' in proposal):
             raise ValueError('Learning targets and adaptation require learning_intent_v5')
-        if journal['schema']!=ALIGNMENT_SCHEMA and has_alignment(proposal):
+        if journal['schema'] not in (ALIGNMENT_SCHEMA,PROGRAM_SCHEMA) and has_alignment(proposal):
             raise ValueError('Alignment review requires learning_intent_v6')
+        if isinstance(proposal,dict) and 'curriculum' in proposal and journal['schema']!=PROGRAM_SCHEMA:
+            raise ValueError('Program outline requires learning_intent_v7')
         apply(state,event)
     return journal,state
 
@@ -557,6 +568,7 @@ def commit(args,changes,sources_locked=False):
             if journal['schema']==BASES_SCHEMA or (proposal and 'step_bases' in proposal):schema=BASES_SCHEMA
             if journal['schema']==TARGETS_SCHEMA or (proposal and (has_targets(proposal) or 'adaptation_basis' in proposal)):schema=TARGETS_SCHEMA
             if journal['schema']==ALIGNMENT_SCHEMA or has_alignment(proposal):schema=ALIGNMENT_SCHEMA
+            if journal['schema']==PROGRAM_SCHEMA or (proposal and 'curriculum' in proposal):schema=PROGRAM_SCHEMA
             journal=dict(schema=schema,revision=expected+1,events=journal['events']+[event])
             from document_store import write
             write(path,journal,'learning_intent',writer=atomic_json,limit=MAX_BYTES)

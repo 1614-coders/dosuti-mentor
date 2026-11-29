@@ -46,6 +46,8 @@ class ManagedStart(unittest.TestCase):
     def test_clean_start_creates_managed_course_and_profile_not_project_files(self):
         before = self.files(self.project)
         state = self.start()
+        self.assertEqual(state['start_action'],'new_course')
+        self.assertNotIn('next_action',state)  # Creating storage does not start a lesson.
         binding = state['binding']
         root = Path(binding['course_path'])
         self.assertTrue(root.is_relative_to(self.home / 'courses'))
@@ -65,7 +67,10 @@ class ManagedStart(unittest.TestCase):
             set=[], reset=False, onboarding=None, onboarding_file=payload))
         before = self.files(root)
         other = self.base / 'другой проект'; other.mkdir()
-        self.assertEqual(self.start(chat='chat-b')['start_action'], 'choose_course')
+        continued=self.start(chat='chat-b')
+        self.assertEqual(continued['start_action'], 'continue')
+        self.assertEqual(continued['binding'],first['binding'])
+        self.assertTrue(continued['continuation']['valid'])
         self.assertEqual(self.start(other, 'chat-c')['start_action'], 'choose_course')
         self.assertEqual(self.files(root), before)
         self.assertEqual(list(other.iterdir()), [])
@@ -82,10 +87,11 @@ class ManagedStart(unittest.TestCase):
         cli('course.py', 'settings', '--course', root, '--profile', 'default', '--onboarding', 'in_progress')
         before = self.files(self.home); project_before = self.files(self.project)
         other = cli('learning_start.py', '--project', self.project, '--chat', 'chat-b', '--home', self.home)
-        self.assertEqual(other['start_action'], 'choose_course')
+        self.assertEqual(other['start_action'], 'continue')
+        self.assertTrue(other['continuation']['valid'])
         prefs = cli('course.py', 'settings', '--course', root, '--profile', 'default')
         self.assertEqual(prefs['onboarding'], 'in_progress')
-        self.assertIsNone(other['binding'])
+        self.assertEqual(other['binding'],first['binding'])
         self.assertEqual(self.files(self.home), before)
         self.assertEqual(self.files(self.project), project_before)
 

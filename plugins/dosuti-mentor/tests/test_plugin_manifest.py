@@ -7,7 +7,7 @@ import unittest
 PLUGIN = Path(__file__).resolve().parents[1]
 REPO = PLUGIN.parents[1]
 MANIFESTS = ('plugin.json', '.codex-plugin/plugin.json')
-COMMANDS = {'compact-lecture', 'plan-career', 'prepare-lecture', 'research-topic',
+COMMANDS = {'check-updates', 'compact-lecture', 'plan-career', 'prepare-lecture', 'research-topic',
             'review-homework', 'review-learning', 'setup-dosuti', 'start-learning',
             'teach-lecture', 'teach-project', 'teach-unit'}
 

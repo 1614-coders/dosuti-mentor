@@ -121,6 +121,12 @@ def dispatch(args):
             raise ValueError('Choose --scope project or --scope chat with --chat ID')
         expected=getattr(args,'expected_revision',None)
         if type(expected) is not int or expected<0:raise ValueError('Connection change requires --expected-revision')
+        group_chat=getattr(args,'group_chat',None)
+        if group_chat is not None:
+            import course
+            course.slug(group_chat)
+            if action!='connect' or scope!='chat' or group_chat==chat:
+                raise ValueError('Project group requires a separate chat connection')
         value=None
         if action=='connect':
             selected=getattr(args,'course',None)
@@ -146,6 +152,11 @@ def dispatch(args):
             else:
                 if chat not in state['chats'] and len(state['chats'])>=200:raise ValueError('Chat connection limit reached')
                 state['chats'][chat]=value
+                if group_chat is not None:
+                    # An explicit second course makes the project ambiguous, never last-writer-wins.
+                    previous=state['chats'].get(group_chat, value)
+                    state['chats'][group_chat]=value if previous==value else None
+                    if len(state['chats'])>200:raise ValueError('Chat connection limit reached')
             # Normalize a legacy default profile when adding the first chat override.
             if state['project_enabled']:data.setdefault('profile','default')
             state['revision']+=1; data[KEY]=state

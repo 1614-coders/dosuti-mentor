@@ -84,6 +84,7 @@ class StudyNextSnapshot(unittest.TestCase):
         self.assertEqual(value['recommendations'][0]['action'],'review_error')
         self.assertEqual(set(value),{'valid','profile','session','journal_revision','as_of',
             'learning_intent','learning_progress','recommendations','recommendation_count','truncated',
+            'saved_units','saved_unit_count','saved_units_truncated',
             'blocked','blocked_count','continuations','continuation_count','roadmap','returning','policy','verification'})
         self.assertEqual(before,self.files())
 
