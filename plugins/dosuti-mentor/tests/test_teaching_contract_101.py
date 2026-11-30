@@ -30,4 +30,4 @@ class TeachingContract101(unittest.TestCase):
 
     def test_manifest_versions_match_local_candidate(self):
         manifests=[json.loads((ROOT/name).read_text()) for name in ('plugin.json','.codex-plugin/plugin.json')]
-        self.assertEqual([m['version'] for m in manifests],['1.0.2','1.0.2'])
+        self.assertEqual([m['version'] for m in manifests],['1.0.3','1.0.3'])

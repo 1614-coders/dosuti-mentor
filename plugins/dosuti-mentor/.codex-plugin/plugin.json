@@ -1,6 +1,6 @@
 {
   "name": "dosuti-mentor",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Помощник в обучении: цели, лекции, код и практика",
   "skills": "./skills/",
   "extensions": {
