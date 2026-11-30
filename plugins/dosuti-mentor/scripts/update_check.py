@@ -4,6 +4,7 @@ from datetime import datetime
 from functools import total_ordering
 import http.client
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -92,9 +93,31 @@ def installed_version(root=None):
     return versions[0]
 
 
+def ssl_context():
+    """Preserve default/explicit trust; supplement only an unconfigured store.
+
+    A capath can load certificates lazily: a zero CA count alone is not proof
+    that system trust is absent. Never change trust after a failed handshake.
+    """
+    context=ssl.create_default_context()
+    if 'SSL_CERT_FILE' in os.environ or 'SSL_CERT_DIR' in os.environ:
+        return context
+    paths=ssl.get_default_verify_paths()
+    if any(context.cert_store_stats().values()) or paths.cafile or paths.capath:
+        return context
+    try:
+        import certifi
+        context.load_verify_locations(cafile=certifi.where())
+    except (ImportError,OSError,ValueError,TypeError) as error:
+        raise CheckError('ca_unavailable') from error
+    if not context.cert_store_stats()['x509_ca']:
+        raise CheckError('ca_unavailable')
+    return context
+
+
 def fetch_release():
     """One fixed anonymous HTTPS request, no proxies/auth/redirect/retry/cache."""
-    connection=http.client.HTTPSConnection(HOST,timeout=TIMEOUT,context=ssl.create_default_context())
+    connection=http.client.HTTPSConnection(HOST,timeout=TIMEOUT,context=ssl_context())
     response=None
     try:
         connection.request('GET',ENDPOINT,headers=dict(HEADERS))
