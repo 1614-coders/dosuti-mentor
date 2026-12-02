@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -B \"${PLUGIN_ROOT}/scripts/mentor_hook.py\"",
+            "timeout": 2,
+            "additionalContextLimit": 1000
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -B \"${PLUGIN_ROOT}/scripts/mentor_hook.py\"",
+            "timeout": 2,
+            "additionalContextLimit": 1000
+          }
+        ]
+      }
+    ]
+  }
+}

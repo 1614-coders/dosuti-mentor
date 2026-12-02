@@ -1,5 +1,21 @@
 # История обновлений DoSuti Mentor
 
+## 1.0.4 — локальный кандидат, Stages B–D
+
+- Явная проектная policy primary/on-demand/off и unconfigured, UUID с проверкой
+  локального directory identity, bounded root probe без чтения учебного состояния.
+- Fresh revision/hash/identity под совместимым lock; legacy bindings и чужие поля
+  сохранены. Копии/worktrees требуют явного решения, без автоматического progress merge.
+- Read-only mentor-context восстанавливает выбранный курс, урок и задание; единый
+  semantic router выбирает существующий учебный workflow с учётом режима проекта.
+- Один проверяемый replay на учебное действие; без постоянного кеша прогресса.
+- Primary сохраняется как настройка, но hooks и живая приёмка пока
+  не подтверждены. Это не опубликованный релиз и не готовность постоянного наставника.
+
+- Stage D: явное проектное подключение, прежние keep/change и SQL-cycle APIs;
+  macOS AGENTS preview/backup/metadata publication с отдельным согласием.
+  Живая интеграция/загрузка инструкций по-прежнему не подтверждена.
+
 ## 1.0.3
 
 - Ручная проверка обновлений использует существующий certifi bundle, только если
