@@ -262,6 +262,7 @@ assert not result.errors and not result.failures
 assert all('Windows' in reason for _,reason in result.skipped)
 print(count)
 """
-        result = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, timeout=10)
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=Path(__file__).resolve().parent,
+                                capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertGreater(int(result.stdout.strip()), 0)
