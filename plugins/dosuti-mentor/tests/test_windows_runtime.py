@@ -16,6 +16,7 @@ PWSH = powershell_executable()
 PACKAGE = Path(__file__).resolve().parents[3]
 
 
+@unittest.skipUnless(os.name == 'nt', 'Windows PowerShell runtime tests require native Windows; not macOS acceptance')
 @unittest.skipUnless(PWSH, 'PowerShell is optional for Python-only test runs')
 class WindowsRuntime(unittest.TestCase):
     def setUp(self):

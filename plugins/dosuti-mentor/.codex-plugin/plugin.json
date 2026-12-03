@@ -1,11 +1,12 @@
 {
   "name": "dosuti-mentor",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Помощник в обучении: цели, лекции, код и практика",
   "skills": "./skills/",
   "extensions": {
     "com.openai": {
       "onboardingSkill": "./skills/setup-dosuti/SKILL.md"
     }
-  }
+  },
+  "hooks": "./hooks/hooks.json"
 }

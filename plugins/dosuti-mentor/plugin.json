@@ -1,11 +1,12 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "dosuti-mentor",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Personal learning goals, local lecture preparation, source-grounded teaching and practice in Codex.",
   "extensions": {
     "com.openai": {
-      "onboardingSkill": "./skills/setup-dosuti/SKILL.md"
+      "onboardingSkill": "./skills/setup-dosuti/SKILL.md",
+      "hooks": "./hooks/hooks.json"
     }
   }
 }
