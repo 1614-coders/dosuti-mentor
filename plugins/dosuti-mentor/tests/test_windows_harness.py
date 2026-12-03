@@ -1,5 +1,7 @@
 """Portable tests of the Windows test harness, not native installer acceptance."""
 import io
+import re
+import sys
 import os
 from pathlib import Path
 import subprocess
@@ -159,15 +161,25 @@ class PowerShellTransport(unittest.TestCase):
 
 
 class WindowsSuiteContract(unittest.TestCase):
-    def test_ci_verifies_native_platform_engines_and_ntfs(self):
+    def test_ci_verifies_macos_only_runner_and_physical_temp(self):
         workflow = (Path(__file__).resolve().parents[3] / '.github/workflows/tests.yml').read_text()
-        self.assertIn("assert sys.platform == 'linux'", workflow)
-        self.assertIn('$PSVersionTable.PSVersion.Major -ne 7', workflow)
-        self.assertIn('$PSVersionTable.PSVersion.Major -ne 5', workflow)
-        self.assertIn('$PSVersionTable.PSVersion.Minor -ne 1', workflow)
-        self.assertIn("$format -ne 'NTFS'", workflow)
-        self.assertIn('DriveFormat', workflow)
-        self.assertEqual(workflow.count('if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'), 4)
+        jobs = workflow.split('\njobs:\n', 1)[1]
+        self.assertEqual(re.findall(r'^  ([a-zA-Z0-9_-]+):$', jobs, re.M), ['macos'])
+        self.assertEqual(re.findall(r'^    runs-on: (.+)$', jobs, re.M), ['macos-15'])
+        self.assertIn("assert sys.platform == 'darwin'", workflow)
+        self.assertIn("python-version: '3.12'", workflow)
+        self.assertIn('mktemp -d /private/var/tmp/dosuti-ci.XXXXXX', workflow)
+        self.assertIn('pwd -P', workflow)
+        for name in ('TMPDIR', 'TMP', 'TEMP'):
+            self.assertIn('echo "'+name+'=$test_root" >> "$GITHUB_ENV"', workflow)
+        self.assertIn("assert str(p.resolve()).startswith('/private/var/')", workflow)
+        self.assertIn('assert p == p.resolve()', workflow)
+        self.assertIn('python -m pip check', workflow)
+        self.assertIn('python -m pip install --only-binary=:all: -r plugins/dosuti-mentor/scripts/requirements.txt', workflow)
+        self.assertIn('persist-credentials: false', workflow)
+        self.assertIn('set -euo pipefail', workflow)
+        self.assertNotIn('continue-on-error', workflow)
+        self.assertNotIn('|| true', workflow)
 
     def test_release_regressions_are_included_and_not_disabled(self):
         import windows_test_suite as suite
@@ -191,13 +203,18 @@ class WindowsSuiteContract(unittest.TestCase):
         # Real UF_TRACKED/ctime jobs are Darwin-specific; portable hard-link tests are separate.
         self.assertNotIn('test_mac_source_retry', suite.WINDOWS_MODULES)
 
-    def test_both_engines_use_single_profile_and_keep_native_races(self):
+    def test_macos_discovery_retains_portable_regressions_and_historical_windows_profile(self):
         import windows_test_suite as suite
         workflow = (Path(__file__).resolve().parents[3] / '.github/workflows/tests.yml').read_text()
-        self.assertEqual(workflow.count('python -B -m unittest -v windows_test_suite'), 2)
-        self.assertEqual(workflow.count('python -B test_windows_install_race.py'), 2)
-        self.assertIn('shell: powershell', workflow)
-        self.assertIn('shell: pwsh', workflow)
+        command = 'python -B -m unittest discover -s plugins/dosuti-mentor/tests -v'
+        self.assertEqual(workflow.count(command), 1)
+        self.assertNotIn('windows_test_suite', workflow)
+        self.assertNotIn('test_windows_install_race.py', workflow)
+        self.assertNotIn('shell: powershell', workflow)
+        self.assertNotIn('shell: pwsh', workflow)
+        self.assertIn('shell: bash', workflow)
+        # Full discovery, not a curated profile which can drop portable safety cases.
+        self.assertNotRegex(workflow, r'--exclude|--ignore|unittest[^\n]* -k ')
         self.assertEqual(len(suite.WINDOWS_MODULES), len(set(suite.WINDOWS_MODULES)))
         for name in ('test_windows_runtime', 'test_process_safety', 'test_unit_event_input',
                      'test_instruction_contracts', 'test_context', 'test_onboarding_hierarchy',
@@ -224,3 +241,27 @@ class WindowsSuiteContract(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class WindowsRuntimePlatformContract(unittest.TestCase):
+    @unittest.skipIf(os.name == 'nt', 'This contract checks non-Windows discovery only')
+    def test_installed_powershell_does_not_enable_windows_runtime_on_macos(self):
+        code = """import unittest
+from unittest.mock import patch
+import powershell_test_support
+with patch.object(powershell_test_support, 'powershell_executable', return_value='installed-pwsh'):
+ import test_windows_runtime as runtime
+suite=unittest.defaultTestLoader.loadTestsFromTestCase(runtime.WindowsRuntime)
+count=suite.countTestCases()
+with patch.object(runtime.WindowsRuntime,'setUp',side_effect=AssertionError('Windows fixture ran on macOS')), \
+     patch.object(runtime.subprocess,'run',side_effect=AssertionError('PowerShell launched on macOS')):
+ result=unittest.TestResult();suite.run(result)
+assert count>0
+assert result.testsRun==count and len(result.skipped)==count
+assert not result.errors and not result.failures
+assert all('Windows' in reason for _,reason in result.skipped)
+print(count)
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertGreater(int(result.stdout.strip()), 0)
