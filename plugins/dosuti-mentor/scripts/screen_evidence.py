@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 from preparation_control import run as preparation_run
+from preparation_thermal import ACTIVE
 import uuid
 from atomic_files import atomic_json
 from source_integrity import file_hash, safe_asset, source_matches
@@ -24,7 +25,11 @@ def bounds(start, duration, sample_every):
         raise ValueError('Screen start must be nonnegative; duration/interval positive')
 
 
-def extract_frames(video, folder, start, duration, sample_every, ffmpeg, threads=None, scene_changes=False, storage=None):
+class DamagedVideo(ValueError):
+    pass
+
+
+def extract_frames(video, folder, start, duration, sample_every, ffmpeg, threads=None, scene_changes=False, storage=None, *, first=1):
     bounds(start,duration,sample_every)
     folder = Path(folder)
     if storage is None: folder.mkdir(parents=True,exist_ok=True)
@@ -36,11 +41,21 @@ def extract_frames(video, folder, start, duration, sample_every, ffmpeg, threads
             *(['-threads', str(threads), '-filter_threads', str(threads)] if threads else []),
             '-ss',str(start),'-t',str(duration),'-i',str(video),'-an','-vf',selection,
             '-fps_mode','vfr','-q:v','2',
-            *(['-threads', str(threads)] if threads else []),*(['-frames:v','5000','-fs',str(256*1024*1024),'-f','image2pipe','-c:v','mjpeg','pipe:1'] if storage else [str(folder/'%05d.jpg')])],
-            check=False,text=True,process_group=False, timeout=max(120, duration * 10),
+            *(['-threads', str(threads)] if threads else []),*(['-frames:v','5000','-fs',str(256*1024*1024),'-f','image2pipe','-c:v','mjpeg','pipe:1'] if storage else ['-start_number', str(first), str(folder/'%05d.jpg')])],
+            check=False,text=True,process_group=ACTIVE.get(), timeout=max(120, duration * 10),
             **(dict(stdout=spool,stderr=subprocess.PIPE) if storage else dict(capture_output=True)))
+        from media_input import decoding_errors
+        errors = decoding_errors(result.stderr)
+        if errors:
+            raise DamagedVideo('Damaged video: ' + '; '.join(errors)[:600])
+        files = []
+        if not storage:
+            files=sorted(p for p in folder.glob('*.jpg') if p.stem.isdecimal() and int(p.stem)>=first)
+        if (storage and not os.fstat(spool.fileno()).st_size) or (not storage and not files):
+            raise ValueError('No video frames in the requested interval')
+        if result.returncode:
+            raise subprocess.CalledProcessError(result.returncode,result.args,output=result.stdout,stderr=result.stderr)
         if storage:
-            if not os.fstat(spool.fileno()).st_size: raise ValueError('No video frames in the requested interval')
             if os.fstat(spool.fileno()).st_size >= 256*1024*1024: raise ValueError('Frame stream exceeds 256 MiB')
             import av
             spool.seek(0)
@@ -52,17 +67,12 @@ def extract_frames(video, folder, start, duration, sample_every, ffmpeg, threads
                     content=bytes(packet)
                     if count>=5000 or len(content)>32*1024*1024 or packet.is_corrupt or not content.startswith(b'\xff\xd8') or not content.endswith(b'\xff\xd9'):
                         raise ValueError('Invalid or oversized frame stream; nothing accepted')
-                    storage.blob(folder,f'{count:05d}.jpg',content)
+                    path = folder / f'{first+count-1:05d}.jpg'
+                    storage.blob(folder,path.name,content)
+                    files.append(path)
     stamps=[(int(n),float(t)) for n,t in re.findall(r'n:\s*(\d+)\s+pts:.*?pts_time:\s*([\d.eE+-]+)',result.stderr)]
-    files=sorted(folder.glob('*.jpg'))
     if not files:
         raise ValueError('No video frames in the requested interval')
-    if result.returncode:
-        raise subprocess.CalledProcessError(result.returncode,result.args,output=result.stdout,stderr=result.stderr)
-    from media_input import decoding_errors
-    errors = decoding_errors(result.stderr)
-    if errors:
-        raise ValueError('Damaged video: ' + '; '.join(errors)[:600])
     if len(stamps)!=len(files) or [n for n,t in stamps]!=list(range(len(files))):
         raise ValueError('Decoded frame timestamps do not match output images')
     records=[]
@@ -75,6 +85,36 @@ def extract_frames(video, folder, start, duration, sample_every, ffmpeg, threads
             decoded_offset=seconds,file=path.name,timestamp_accuracy='decoded_video_timestamp',
             selection='scene_or_periodic_v1' if scene_changes else 'periodic'))
     return records
+
+
+def recover_frames(video, folder, start, duration, every, ffmpeg, **options):
+    # Independently re-decode clean subdivisions. Never publish output from
+    # a failed decode. Unresolved intervals are evidence gaps, even if audio exists.
+    frames, gaps = [], []
+    budget = 32
+    def visit(a, b):
+        nonlocal budget
+        if not budget:
+            gaps.append(dict(start=a, end=b, reason='recovery_budget_exhausted'))
+            return
+        budget -= 1
+        try:
+            rows = extract_frames(video, folder, a, b-a, every, ffmpeg,
+                                  first=len(frames)+1, **options)
+        except DamagedVideo as exc:
+            if b-a <= 4:
+                gaps.append(dict(start=a, end=b, reason='damaged_video', diagnostic=str(exc)))
+            else:
+                middle = (a+b)/2
+                visit(a, middle)
+                visit(middle, b)
+            return
+        for row in rows:
+            row['decoded_offset'] = row['approx_seconds']-start
+        frames.extend(rows)
+
+    visit(start, start+duration)
+    return frames, gaps
 
 
 def visual_difference(previous,current):

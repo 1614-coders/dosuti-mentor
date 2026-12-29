@@ -66,6 +66,6 @@ class NativeCache(unittest.TestCase):
         self.tool.stop()
         driver=self.root/'swift-driver';driver.write_text('QA driver');alias=self.root/'swiftc';alias.symlink_to(driver)
         import subprocess
-        with patch.object(nc.subprocess,'run',return_value=subprocess.CompletedProcess([],0,str(alias)+'\n','')):
+        with patch.object(nc,'preparation_run',return_value=subprocess.CompletedProcess([],0,str(alias)+'\n','')):
             compiler,identity=nc.toolchain()
         self.assertEqual(compiler,alias);self.assertEqual(identity['resolved_path'],str(driver.resolve()))

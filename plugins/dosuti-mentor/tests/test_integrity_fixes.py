@@ -25,18 +25,27 @@ class IntegrityFixes(unittest.TestCase):
                     suffix={'db':'','journal':'-journal','wal':'-wal','shm':'-shm'}[component]
                     (p/('progress.sqlite3'+suffix)).symlink_to(target)
                 before={f.name:f.read_bytes() for f in outside.iterdir() if f.is_file()}
-                with self.assertRaises(ValueError):profile_storage.open_progress(root,'default')
+                with self.assertRaises(ValueError):
+                    with profile_storage.open_progress(root,'default'):pass
                 self.assertEqual(before,{f.name:f.read_bytes() for f in outside.iterdir() if f.is_file()})
     def test_hard_link_rejected(self):
         p=self.a.course/'learners/default';p.mkdir(parents=True);target=self.f.directory/'other.db';target.touch();os.link(target,p/'progress.sqlite3')
-        with self.assertRaises(ValueError):course.db(self.a)
+        with self.assertRaises(ValueError):
+            with course.db(self.a):pass
     def test_path_swap_during_connect_does_not_initialize_other_database(self):
         target=self.f.directory/'bob.sqlite3';sqlite3.connect(target).close();original=sqlite3.connect
         p=self.a.course/'learners/default/progress.sqlite3'
-        def swap(*a,**k):
-            p.rename(p.with_suffix('.old'));p.symlink_to(target);return original(*a,**k)
-        with patch.object(profile_storage.sqlite3,'connect',side_effect=swap):
-            with self.assertRaises(ValueError):course.db(self.a)
+        import legacy_image
+        from learning_block_store import CommitInterrupted
+        reached=[]
+        def swap(tx):
+            reached.append(True)
+            if p.exists():p.rename(p.with_suffix('.old'))
+            p.symlink_to(target)
+        with patch.object(legacy_image.ImageTransaction,'before_publish',swap):
+            with self.assertRaises(CommitInterrupted):
+                with course.db(self.a):pass
+        self.assertEqual(reached,[True])
         with original(target) as db:self.assertEqual(db.execute('select name from sqlite_master').fetchall(),[])
     def test_normal_database_still_works(self):
         with course.db(self.a) as db:self.assertEqual(db.execute('select count(*) from events').fetchone()[0],0)

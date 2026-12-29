@@ -21,6 +21,9 @@ class PreparationCancelled(KeyboardInterrupt):
 
 
 def check_cancel():
+    from preparation_thermal import ACTIVE, check
+    if ACTIVE.get():
+        check()
     path = REQUEST.get()
     if path is not None and path.exists():
         raise PreparationCancelled()
@@ -106,6 +109,7 @@ def run(command, *, check=False, timeout=None, capture_output=False, input=None,
             except BaseException:
                 stop(child, process_group=process_group)
                 raise
+            check_cancel()
             output = {}
             for name, stream in captures.items():
                 stream.seek(0)

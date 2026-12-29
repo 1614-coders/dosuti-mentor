@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from atomic_files import atomic_json
 from profile_storage import checked
+from preparation_control import run as preparation_run
 from source_integrity import file_hash
 from storage_lock import file_lock
 
@@ -47,6 +48,30 @@ def observations(lines):
     return lines
 
 
+def vision_lines(lines):
+    # Vision extrapolates some text boxes slightly past image edges.
+    # Clip only positive, intersecting rectangles with a small overshoot.
+    # The canonical candidate verifier stays strict for stored or external data.
+    corrected = []
+    clipped = 0
+    for line in lines:
+        box = line['box']
+        x,y,w,h = (box[k] for k in ('x','y','width','height'))
+        if (any(type(n) not in (int,float) or not math.isfinite(n) for n in (x,y,w,h))
+                or min(w,h) <= 0):
+            raise ValueError('Invalid native OCR geometry')
+        right, bottom = x+w, y+h
+        if min(x,y) < -.005 or max(right,bottom) > 1.005:
+            raise ValueError('Native OCR rectangle exceeds image tolerance')
+        if min(x,y) < 0 or max(right,bottom)>1:
+            left, top = max(0.,x), max(0.,y)
+            line = dict(line, box=dict(x=left,y=top,width=min(1.,right)-left,
+                                      height=min(1.,bottom)-top))
+            clipped += 1
+        corrected.append(line)
+    return observations(corrected), clipped
+
+
 def recognize(raw,roi):
     if platform.system()!='Darwin' or not Path('/usr/bin/swiftc').is_file():
         raise RuntimeError('Local OCR unavailable: Apple Vision and Swift on macOS are required; no cloud fallback')
@@ -58,20 +83,22 @@ def recognize(raw,roi):
         with opened as im:
             if im.format not in ('JPEG','PNG') or im.width*im.height>12_000_000:
                 raise ValueError('OCR requires JPEG/PNG up to 12 million pixels')
-            if im.getexif().get(274,1)!=1:raise ValueError('Rotated EXIF images require explicit orientation handling before OCR')
             im.verify()
+        # PNG getexif() can load pixels, invalidating PIL's verify() contract.
+        with Image.open(image) as verified:
+            if verified.getexif().get(274,1)!=1:raise ValueError('Rotated EXIF images require explicit orientation handling before OCR')
         source=Path(__file__).parent/'native/vision.swift'
         request=folder/'input.json';request.write_text(json.dumps([dict(id='frame',path=str(image),roi=roi)]))
         output=folder/'output.json'
         from native_cache import executable
         with executable(source) as binary:
             with output.open('wb') as stream:
-                result=subprocess.run([str(binary),str(request)],stdout=stream,stderr=subprocess.PIPE,timeout=30)
+                result=preparation_run([str(binary),str(request)],stdout=stream,stderr=subprocess.PIPE,timeout=30)
         if result.returncode or output.stat().st_size>MAX_OUTPUT:raise RuntimeError('Local OCR failed or exceeded output limit')
         values=json.loads(output.read_text())
         if not isinstance(values,list) or len(values)!=1 or values[0].get('id')!='frame':raise ValueError('Invalid OCR engine response')
         if values[0].get('error'):raise RuntimeError('Local OCR unavailable/failed: '+str(values[0]['error'])[:1000])
-        return observations(values[0]['lines'])
+        return vision_lines(values[0]['lines'])[0]
 
 
 def select(args):

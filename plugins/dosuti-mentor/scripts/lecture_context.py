@@ -105,18 +105,57 @@ def evidence(source, local_id):
                 packet_file=source['packet_file'])
 
 
+def merge_speech(group):
+    """Keep independent observations, never infer consensus from equal words."""
+    from asr_quality import record_warnings
+
+    group = sorted(group, key=lambda row: row['id'])
+    merged = dict(group[0], provenance=[])
+    structural = {'id', 'local_id', 'provenance', 'text', 'speaker', 'start', 'end',
+                  'selected_interval', 'frame_ids', 'verification'}
+    fields = set().union(*(row.keys() for row in group)) - structural
+    missing = object()
+    conflicts = []
+    for field in sorted(fields):
+        if field in ('asr_warnings', 'quality_warnings'):
+            continue
+        if any(row.get(field, missing) != group[0].get(field, missing) for row in group[1:]):
+            conflicts.append(field)
+            merged.pop(field, None)
+    if conflicts:
+        merged['diagnostic_conflicts'] = conflicts
+    warnings, quality = {}, {}
+    for row in group:
+        diagnostics = {k: v for k, v in row.items() if k in fields}
+        derived = record_warnings(row)
+        for origin in row['provenance']:
+            merged['provenance'].append(dict(origin, diagnostics=diagnostics,
+                                              derived_warnings=derived))
+        warnings.update(dict.fromkeys(row.get('asr_warnings', ())))
+        quality.update(dict.fromkeys(row.get('quality_warnings', ())))
+        quality.update(dict.fromkeys(derived))
+    merged.update(asr_warnings=list(warnings), quality_warnings=list(quality),
+                  verification='asr_unverified')
+    return merged
+
+
 def deduplicate(events, key):
-    """Exact matches only. Distinct words/times may represent an actual correction."""
-    unique, aliases = {}, {}
+    """Only exact matches share a display ID. Frame selection stays unchanged."""
+    groups, aliases = {}, {}
     for event in events:
-        identity = key(event)
-        if identity in unique:
-            event['provenance'] = unique[identity]['provenance'] + event['provenance']
-        unique[identity] = event  # Last registered recognition owns the display ID.
-    for event in unique.values():
+        groups.setdefault(key(event), []).append(event)
+    unique = []
+    for group in groups.values():
+        event = group[-1]
+        if len(group) > 1:
+            if 'text' in event and 'approx_seconds' not in event:
+                event = merge_speech(group)
+            else:
+                event = dict(event, provenance=[p for row in group for p in row['provenance']])
+        unique.append(event)
         for origin in event['provenance']:
             aliases[origin['fragment_id'] + ':' + origin['local_id']] = event['id']
-    return list(unique.values()), aliases
+    return unique, aliases
 
 
 def note_ids(item, fragment_id, aliases):
@@ -255,7 +294,13 @@ def assemble(directory, data, start, window, include_code_stages=True, include_t
     speech.sort(key=lambda r: (r['start'], r['end'], r['id']))
     frames.sort(key=lambda f: (f['approx_seconds'], f['id']))
     from media_alignment import align
+    # Alignment recalculates warnings from display fields only. Preserve all
+    # packet warnings, including those derived from conflicting raw metrics.
+    prior = {r['id']: r.get('quality_warnings', ()) for r in speech}
     align(speech,frames)
+    for row in speech:
+        row['quality_warnings'] = list(dict.fromkeys(
+            [*prior[row['id']], *row['quality_warnings']]))
     _,speech_gaps=coverage([(r['start'],r['end']) for r in speech if r['text'].strip()],start,stop)
     notes = dict(observations=[], uncertainties=[], sources=[])
     aliases = {**speech_aliases, **frame_aliases}

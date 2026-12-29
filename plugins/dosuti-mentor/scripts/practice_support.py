@@ -28,6 +28,14 @@ def replay(tasks,event,lessons,help_index=None):
     """Enforce recorded provenance, not semantic novelty or automatic grading."""
     from adaptive_learning import fresh_question
     value=event['value'];prefix=(event['unit'],event['unit_sha256']);kind=event['type']
+    if kind=='learning_block':
+        if help_index is not None and value['action'] in ('flush','pause','end'):
+            for row in value['packet']['interactions']:
+                count=len(row['help_before'])+len(row['help_after'])
+                if count:
+                    key=prefix+(fresh_question(row['question']),)
+                    help_index[key]=max(help_index.get(key,0),count)
+        return
     if kind=='practice' and value['action']=='task':
         key=prefix+(value['id'],)
         if key in tasks:raise ValueError('Duplicate practice task ID')
@@ -67,7 +75,7 @@ def replay(tasks,event,lessons,help_index=None):
         tasks[prefix+(value['task_id'],)]['last_attempt']=dict(revision=event['revision'],**value)
 
 
-def validate_replay(tasks,event,lessons):
+def validate_replay(tasks,event,lessons,help_index=None):
     """Trial only the task replay can mutate; leave the shared projection intact."""
     from copy import deepcopy
     trial=dict(tasks)
@@ -75,7 +83,7 @@ def validate_replay(tasks,event,lessons):
     if event['type']=='practice' or (event['type']=='assessment' and 'task_id' in value):
         key=(event['unit'],event['unit_sha256'],value.get('task_id'))
         if key in trial:trial[key]=deepcopy(trial[key])
-    replay(trial,event,lessons)
+    replay(trial,event,lessons,dict(help_index) if help_index is not None else None)
 
 
 def view(tasks,unit,lesson_id=None):

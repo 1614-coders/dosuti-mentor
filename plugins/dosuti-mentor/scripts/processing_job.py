@@ -8,6 +8,7 @@ import subprocess
 import uuid
 import wave
 from worker_io import current as job_io
+import speech_adapter
 
 
 def atomic_json(path, value):
@@ -115,8 +116,15 @@ def run_job(args, ffmpeg):
 def process(args, ffmpeg, out, report=lambda stage, **details: None):
     from cpu_policy import policy
     limits = policy(getattr(args, 'cpu_mode', 'standard'))
+    experimental = getattr(args, 'experimental_asr', None)
     extraction_options = dict(threads=limits['ffmpeg_threads']) if limits['ffmpeg_threads'] else {}
-    print(f"CPU mode: {limits['mode']} ({limits['asr_threads']} ASR threads); completed stages are reused", flush=True)
+    if experimental:
+        from preparation_thermal import ffmpeg_threads
+        extraction_options = dict(threads=ffmpeg_threads())
+    if experimental:
+        print(f"Parakeet CPU+ANE, FFmpeg threads: {extraction_options['threads']}", flush=True)
+    else:
+        print(f"CPU mode: {limits['mode']} ({limits['asr_threads']} ASR threads); completed stages are reused", flush=True)
     checksum = file_hash(args.video)
     inputs = dict(start=args.start, duration=args.duration, frame_every=args.frame_every,
                   audio_track=getattr(args, 'audio_track', None), audio_channel=getattr(args, 'audio_channel', None))
@@ -194,8 +202,15 @@ def process(args, ffmpeg, out, report=lambda stage, **details: None):
         report('frames')
         staging = io.frames_folder()
         print('Extracting screen frames…', flush=True)
-        frames=(extract_frames(args.video,staging,args.start,stages['audio']['duration'],args.frame_every,ffmpeg,
-            scene_changes=True,storage=io,**extraction_options) if media.get('video') else [])
+        visual_gaps = []
+        if experimental and media.get('video'):
+            from screen_evidence import recover_frames
+            from preparation_thermal import ffmpeg_threads
+            frames, visual_gaps = recover_frames(args.video,staging,args.start,stages['audio']['duration'],
+                args.frame_every,ffmpeg,scene_changes=True,storage=io,threads=ffmpeg_threads())
+        else:
+            frames=(extract_frames(args.video,staging,args.start,stages['audio']['duration'],args.frame_every,ffmpeg,
+                scene_changes=True,storage=io,**extraction_options) if media.get('video') else [])
         io.check()
         if file_hash(args.video) != checksum:
             raise ValueError('Video changed during extraction; use a fresh output directory')
@@ -203,6 +218,8 @@ def process(args, ffmpeg, out, report=lambda stage, **details: None):
         for frame in frames: frame['file']=prefix+'/'+frame['file']
         stages['frames'] = dict(items=frames, hashes=evidence_hashes(out, dict(frames=frames)), execution=limits,
             selection='scene_or_periodic_v1' if media.get('video') else 'audio_only')
+        if experimental:
+            stages['frames']['visual_gaps'] = visual_gaps
         persist(out, state)
     metadata = dict(source=args.video.name, source_path=str(args.video.resolve()), source_size=args.video.stat().st_size,
         source_sha256=checksum, source_revision='sha256:' + checksum, start=args.start,
@@ -215,6 +232,10 @@ def process(args, ffmpeg, out, report=lambda stage, **details: None):
         metadata['limitations'].append('Scene candidates are pixel changes, not verified slide/code/table interpretations.')
     if not media.get('video'):
         metadata['limitations'].append('Audio-only source; no visual evidence.')
+    if experimental:
+        metadata['visual_gaps'] = stages['frames']['visual_gaps']
+        if metadata['visual_gaps']:
+            metadata['limitations'].append('Unresolved video intervals; visual evidence is incomplete.')
     verify_evidence(out, metadata, transcript=False, audio=True)
     if args.prepare_only:
         # A completed recognition must never be downgraded by a prepare-only call.
@@ -227,53 +248,53 @@ def process(args, ffmpeg, out, report=lambda stage, **details: None):
     model_path = Path(args.model)
     if not model_path.is_dir():
         raise ValueError('A complete local --model folder is required; use course.py prepare to install it')
-    with model_lock(model_path):
-        identity = inspect_model(model_path)
-        settings = dict(model_fingerprint=identity['fingerprint'], language=args.language, prompt=args.prompt)
+    if experimental:
+        from parakeet_profile import fingerprint
+        settings = dict(model=fingerprint(experimental.identity), asr=experimental.identity)
         previous = stages.get('recognition')
-        if previous and previous['settings'] != settings:
-            raise ValueError('Recognition settings changed; use a fresh output directory')
-        if previous:
-            if not (out / 'transcript.json').is_file() or file_hash(out / 'transcript.json') != previous['sha256']:
-                raise ValueError('Transcript integrity changed; use course.py prepare --rebuild')
-        else:
-            report('model_load')
-            import onnxruntime
-            onnxruntime.disable_telemetry_events()
-            from faster_whisper import WhisperModel
-            print(f'Loading local model {model_path}…', flush=True)
-            with nullcontext():
-                model = WhisperModel(str(model_path), device='cpu', compute_type='int8', cpu_threads=limits['asr_threads'])
-                from bounded_features import BoundedFeatureExtractor
-                model.feature_extractor = BoundedFeatureExtractor(model.feature_extractor)
+        if previous and (previous['settings'] != settings or
+                         file_hash(out / 'transcript.json') != previous['sha256']):
+            raise ValueError('Experimental transcript identity changed')
+    else:
+        with model_lock(model_path):
+            identity = inspect_model(model_path)
+            settings = speech_adapter.settings(identity['fingerprint'], args.language, args.prompt)
+            previous = stages.get('recognition')
+            if previous and previous['settings'] != settings:
+                raise ValueError('Recognition settings changed; use a fresh output directory')
+            if previous:
+                if not (out / 'transcript.json').is_file() or file_hash(out / 'transcript.json') != previous['sha256']:
+                    raise ValueError('Transcript integrity changed; use course.py prepare --rebuild')
+            else:
+                report('model_load')
+                import onnxruntime
+                onnxruntime.disable_telemetry_events()
+                from faster_whisper import WhisperModel
+                print(f'Loading local model {model_path}…', flush=True)
+                with nullcontext():
+                    model = WhisperModel(str(model_path), device='cpu', compute_type='int8', cpu_threads=limits['asr_threads'])
+                    from bounded_features import BoundedFeatureExtractor
+                    model.feature_extractor = BoundedFeatureExtractor(model.feature_extractor)
     if not previous:
         report('asr')
         with nullcontext():
-            from pcm_audio import read_pcm
-            audio = read_pcm(out / 'audio.wav')
-            if metadata['audio_quality']['status'] in ('silent','no_audio_track'):
-                from types import SimpleNamespace
-                segments, info = iter([]), SimpleNamespace(language=args.language)
+            if experimental:
+                silent = metadata['audio_quality']['status'] in ('silent','no_audio_track')
+                records, assessment = experimental.recognize(out/'audio.wav',args.start,
+                    metadata['actual_duration'],silent=silent)
             else:
+                from pcm_audio import read_pcm
+                audio = read_pcm(out / 'audio.wav')
                 from bounded_vad import install as install_bounded_vad
-                install_bounded_vad()
-                segments, info = model.transcribe(audio, initial_prompt=args.prompt or None, language=args.language, vad_filter=True)
-            records = [];discarded=0
-            from lecture_context import number
-            for segment_index,segment in enumerate(segments,1):
-                limit = metadata['actual_duration']
-                raw_start=number(segment.start,'ASR start');raw_end=number(segment.end,'ASR end')
-                if raw_end<raw_start or not isinstance(segment.text,str):raise ValueError('Invalid ASR segment')
-                start,end=max(0,min(raw_start,limit))+args.start,max(0,min(raw_end,limit))+args.start
-                if end <= start:
-                    discarded+=1
-                    continue
-                records.append(dict(start=start, end=end, text=segment.text.strip(), asr_segment_index=segment_index,
-                    asr_start=segment.start + args.start, asr_end=segment.end + args.start,
-                    avg_logprob=segment.avg_logprob, no_speech_prob=segment.no_speech_prob, compression_ratio=segment.compression_ratio))
-                print(f'ASR source time: {end:.2f}', flush=True)
-            # A finished generator can still hold the model and full PCM array.
-            del segments, audio, model
+                silent = metadata['audio_quality']['status'] in ('silent','no_audio_track')
+                if not silent:
+                    install_bounded_vad()
+                records, assessment = speech_adapter.recognize(
+                    model, audio, args.start, metadata['actual_duration'], args.language,
+                    args.prompt, silent=silent)
+                del audio, model
+            for record in records:
+                print(f"ASR source time: {record['end']:.2f}", flush=True)
             if file_hash(args.video) != checksum:
                 raise ValueError('Video changed during recognition; use a fresh output directory')
             verify_evidence(out, metadata, transcript=False, audio=True)
@@ -282,11 +303,13 @@ def process(args, ffmpeg, out, report=lambda stage, **details: None):
             atomic_text(out / 'transcript.md', '# Автоматическое распознавание; требует проверки\n\n' +
                         '\n\n'.join(f'[{r["start"]:.2f}–{r["end"]:.2f}] {r["text"]}' for r in records))
             stages['recognition'] = dict(settings=settings, sha256=file_hash(out / 'transcript.json'),
-                info=dict(model=str(model_path), language=info.language, segments=len(records),
-                          feature_extraction='bounded_logmel_v1', vad_batch_frames=512,
-                          speech_collection='linear_if_32_chunks_v1',
-                          discarded_zero_or_outside_segments=discarded,
-                          cpu_mode=limits['mode'], cpu_threads=limits['asr_threads']))
+                info=dict(model=str(model_path), language=args.language, segments=len(records),
+                          assessment=assessment,
+                          **(dict(profile='parakeet', device='cpuAndNeuralEngine',
+                                 ffmpeg_threads=extraction_options['threads']) if experimental else
+                             dict(cpu_mode=limits['mode'], cpu_threads=limits['asr_threads'], feature_extraction='bounded_logmel_v1', vad_batch_frames=512,
+                                  speech_collection='original_pcm_groups_v1')),
+                          discarded_zero_or_outside_segments=len(assessment['excluded_hypotheses'])))
             persist(out, state)
     metadata['recognition'] = stages['recognition']['info']
     if not metadata['recognition']['segments']:
@@ -295,6 +318,9 @@ def process(args, ffmpeg, out, report=lambda stage, **details: None):
     if metadata['recognition'].get('discarded_zero_or_outside_segments'):
         metadata['audio_quality']=dict(metadata['audio_quality'],
             warnings=metadata['audio_quality']['warnings']+['asr_segments_outside_coverage_require_review'])
+    if metadata['recognition']['assessment']['review_intervals']:
+        metadata['audio_quality'] = dict(metadata['audio_quality'],
+            warnings=metadata['audio_quality']['warnings'] + ['asr_intervals_require_review'])
     metadata['run_settings'] = stages['recognition']['settings']
     metadata['evidence_sha256']['transcript.json'] = stages['recognition']['sha256']
     verify_evidence(out, metadata, audio=True)

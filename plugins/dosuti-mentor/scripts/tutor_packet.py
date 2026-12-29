@@ -148,6 +148,8 @@ def build_packet(folder, display_folder=None, *, initialize=True, writer=None):
               'speech_gaps':speech_gaps,
               'speech_gap_interpretation':'no_transcript_not_proof_of_silence',
               'visual_notes_file': 'visual_notes.json', 'progress_file': 'progress.json'}
+    if 'visual_gaps' in manifest:
+        packet['visual_gaps'] = manifest['visual_gaps']
     write = writer or atomic_text
     write(folder / 'tutor_packet.json', json.dumps(packet, ensure_ascii=False, indent=2, allow_nan=False))
     write(folder / 'TUTOR_RULES.md', RULES)

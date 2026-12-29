@@ -23,7 +23,7 @@ def read_manifest(path):
 def event_stream(path,data):
     """Validate manifest and stream one bounded segment at a time."""
     if not isinstance(data,dict):raise ValueError('Invalid learning journal')
-    if data.get('schema')!=SCHEMA:
+    if data.get('schema') not in (SCHEMA,'unit_learning_v5'):
         if set(data)!={'schema','revision','events'}:raise ValueError('Invalid learning journal fields')
         return data['schema'],data['revision'],iter(data['events']) if isinstance(data['events'],list) else iter_invalid()
     if (set(data)!={'schema','revision','segments','events'} or type(data['revision']) is not int
@@ -44,7 +44,7 @@ def event_stream(path,data):
             if not isinstance(segment,list) or len(segment)!=entry['count']:raise ValueError('Invalid learning segment count')
             yield from segment
         yield from data['events']
-    return 'unit_learning_v2',data['revision'],events()
+    return ('unit_learning_v4' if data['schema']=='unit_learning_v5' else 'unit_learning_v2'),data['revision'],events()
 
 
 def iter_invalid():raise ValueError('Invalid learning events')
@@ -58,16 +58,19 @@ def expand(path,data):
 def write(path,journal):
     """Caller holds profile lock. Unreferenced segments after failure are harmless."""
     previous=read_manifest(path)
-    if (previous is None or previous.get('schema')!=SCHEMA) and len(encoded(journal))<=LIMIT:
+    block=bool(previous and previous.get('schema') in ('unit_learning_v4','unit_learning_v5'))
+    if block:journal=dict(journal,schema='unit_learning_v4')
+    segmented='unit_learning_v5' if block else SCHEMA
+    if (previous is None or previous.get('schema') not in (SCHEMA,'unit_learning_v5')) and len(encoded(journal))<=LIMIT:
         atomic_json(path,journal);return
-    if previous and previous.get('schema')==SCHEMA:
+    if previous and previous.get('schema') in (SCHEMA,'unit_learning_v5'):
         segments=previous['segments'][:]
         tail=previous['events']+[journal['events'][-1]]
     else:segments=[];tail=journal['events'][:]
     folder=path.parent/'unit-learning-segments'
     checked(folder,True);folder.mkdir(exist_ok=True);checked(folder,True)
     # Leave room in the small manifest for references and the active tail.
-    while len(encoded(dict(schema=SCHEMA,revision=journal['revision'],segments=segments,events=tail)))>LIMIT:
+    while len(encoded(dict(schema=segmented,revision=journal['revision'],segments=segments,events=tail)))>LIMIT:
         if len(segments)>=MAX_SEGMENTS:raise ValueError('Learning segment limit reached; preserve/export course')
         chunk=[];size=0
         for event in tail:
@@ -80,7 +83,7 @@ def write(path,journal):
             if target.read_bytes()!=raw:raise ValueError('Existing learning segment changed')
         else:atomic_json(target,chunk)
         segments.append(dict(sha256=checksum,count=len(chunk)));tail=tail[len(chunk):]
-    atomic_json(path,dict(schema=SCHEMA,revision=journal['revision'],segments=segments,events=tail))
+    atomic_json(path,dict(schema=segmented,revision=journal['revision'],segments=segments,events=tail))
 
 
 def append(path,event,expected_revision):
@@ -89,7 +92,7 @@ def append(path,event,expected_revision):
     revision=previous['revision'] if previous is not None else 0
     if revision!=expected_revision or event['revision']!=revision+1:
         raise ValueError('Unit learning changed in another chat; read before writing')
-    if previous and previous['schema']==SCHEMA:
+    if previous and previous['schema'] in (SCHEMA,'unit_learning_v5'):
         # write() only needs the new event for a segmented manifest.
         events=[event]
     else:events=(previous['events'] if previous else [])+[event]

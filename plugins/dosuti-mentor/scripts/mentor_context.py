@@ -98,6 +98,17 @@ def learning(probe, *, chat=None, home=None, action='continue'):
                 registry=study_units.load(course,include_history=False)  # same snapshot cache
                 journal=unit_learning.load(learner(args)/'unit-learning.json',compact=True,history_limit=100)
                 current=returning.get('stopped_at')
+                from learning_block_lecture import summaries
+                lecture_blocks=summaries(args)
+                owned=[b for b in lecture_blocks if b['owner_session']==chat]
+                live=[b for b in owned if b['status'] in ('open','practice_pending')]
+                candidates=live or owned
+                if candidates and not (current or {}).get('unit'):
+                    if len(candidates)==1:
+                        selected_block=candidates[0]
+                        current=dict(kind='lesson',lesson=selected_block['lesson'],time=selected_block['start'],block_id=selected_block['block_id'],status=selected_block['status'],requires_material_revalidation=True)
+                        total=1
+                    else:current=None;total=len(candidates)
                 lessons=journal.get('_lesson_states',{})
                 # Explicit next-step requests may propose a target from the
                 # accepted, still valid curriculum. This never starts a lesson.
@@ -141,6 +152,10 @@ def learning(probe, *, chat=None, home=None, action='continue'):
                                            connection=connected['revision'],journal=journal['revision'],units=registry['revision'],
                                            intent=state['learning_intent'].get('revision'),
                                            preferences={k:v['revision'] for k,v in prefs['layers'].items()}))
+                base['block_sessions']=[dict(block_id=key,status=value['status'],owner_session=value['basis']['session'],revision=value['revision'],recovery='chat_history_only')
+                    for key,value in journal.get('_blocks',{}).items() if value['basis']['unit_id']==name and value['basis']['lesson_id']==(current or {}).get('lesson_id') and value['status'] in ('open','practice_pending','paused')][-5:]
+                base['block_session_count']=len(base['block_sessions'])+len(lecture_blocks)
+                base['block_sessions']=(base['block_sessions']+lecture_blocks)[-5:]
                 if action=='knowledge':base['knowledge']=state.get('knowledge_map',returning['knowledge'])
                 # Verify project binding and directory have not changed during the read.
                 fresh=policy(root,workspace_root=root)

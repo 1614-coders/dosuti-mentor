@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from types import SimpleNamespace
 from urllib.parse import urlparse, quote
 import uuid
 import zipfile
@@ -120,40 +121,30 @@ def init(args):
     print(directory)
 
 
+@contextmanager
 def db(args):
-    """Writer-only entry: explicitly initialize and migrate before mutation."""
+    """One memory SQL operation; initialization/migration publish with mutation."""
     from profile_storage import open_progress
-    connection = open_progress(root(args), slug(getattr(args, 'profile', 'default')))
-    connection.row_factory = sqlite3.Row
-    try:
+    with open_progress(root(args),slug(getattr(args,'profile','default'))) as transaction:
+        connection=transaction.connection
         initialize_progress(connection)
         migrate_progress(connection)
-    except BaseException:
-        connection.close()
-        raise
-    return connection
+        yield connection
 
 
 def initialize_progress(connection):
-    connection.executescript('''
-        CREATE TABLE IF NOT EXISTS progress (
-          lesson TEXT NOT NULL, topic TEXT NOT NULL, stage TEXT NOT NULL,
-          details TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY (lesson, topic));
-        CREATE TABLE IF NOT EXISTS events (
-          id INTEGER PRIMARY KEY, lesson TEXT NOT NULL, topic TEXT NOT NULL,
-          stage TEXT NOT NULL, details TEXT NOT NULL, created TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS bindings (chat TEXT PRIMARY KEY, lesson TEXT NOT NULL);
-    ''')
+    for statement in (
+        'CREATE TABLE IF NOT EXISTS progress (lesson TEXT NOT NULL, topic TEXT NOT NULL, stage TEXT NOT NULL, details TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY (lesson,topic))',
+        'CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, lesson TEXT NOT NULL, topic TEXT NOT NULL, stage TEXT NOT NULL, details TEXT NOT NULL, created TEXT NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS bindings (chat TEXT PRIMARY KEY, lesson TEXT NOT NULL)'):
+        connection.execute(statement)
 
 
 def migrate_progress(connection):
-    # Writer-side migration; BEGIN IMMEDIATE serializes concurrent first writers.
-    with connection:
-        connection.execute('BEGIN IMMEDIATE')
-        for table in ['progress', 'events']:
-            columns = {row['name'] for row in connection.execute(f'PRAGMA table_info({table})')}
-            if 'homework_revision' not in columns:
-                connection.execute(f'ALTER TABLE {table} ADD COLUMN homework_revision TEXT')
+    for table in ('progress','events'):
+        columns={row['name'] for row in connection.execute(f'PRAGMA table_info({table})')}
+        if 'homework_revision' not in columns:
+            connection.execute(f'ALTER TABLE {table} ADD COLUMN homework_revision TEXT')
 
 
 def visible_progress(rows, lessons):
@@ -182,27 +173,13 @@ def visible_progress(rows, lessons):
 
 @contextmanager
 def read_progress_database(args):
-    """Shared read-only boundary: never initialize, migrate or recover WAL."""
-    from profile_storage import profile_path, checked
-    path=profile_path(root(args),getattr(args,'profile','default'))/'progress.sqlite3'
-    for suffix in ('','-journal','-wal','-shm'):watch(Path(str(path)+suffix))
-    if checked(path) is None:
-        yield None
-        return
-    for suffix in ('-journal','-wal','-shm'):checked(Path(str(path)+suffix))
-    # SQLite readers can write WAL shared-memory bookkeeping even with mode=ro.
-    # Preserve such databases and report the limitation instead of touching them.
-    with path.open('rb') as stream:header=stream.read(20)
-    if header[:16]==b'SQLite format 3\x00' and header[18:20]!=b'\x01\x01':
-        raise ValueError('WAL lesson progress requires an external checkpoint before read-only reporting')
-    try:connection=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
-    except sqlite3.Error as error:raise ValueError('Cannot read lesson progress: '+str(error)) from error
-    connection.row_factory=sqlite3.Row
+    """Read an immutable memory snapshot; no disk SQLite recovery or migration."""
+    from legacy_image import reader
     try:
-        yield connection
-    except sqlite3.Error as error:
+        with reader(root(args),slug(getattr(args,'profile','default'))) as connection:
+            yield connection
+    except (sqlite3.Error,ValueError) as error:
         raise ValueError('Cannot read lesson progress: '+str(error)) from error
-    finally:connection.close()
 
 
 def _progress_row(row):
@@ -229,7 +206,7 @@ def read_progress(args):
 
 def bind(args):
     lesson_path(args)
-    with closing(db(args)) as connection, connection:
+    with db(args) as connection:
         connection.execute('INSERT INTO bindings VALUES (?, ?) ON CONFLICT(chat) DO UPDATE SET lesson=excluded.lesson',
                            (args.chat, args.lesson))
     print('Chat bound to course/profile; progress is shared with other bindings')
@@ -509,16 +486,29 @@ def prepare(args):
             phase('model_install', source_sha256=checksum, actual_duration=duration)
             models = home / 'models' if home else root(args) / '.runtime/models'
             model_path = args.model_path.resolve() if args.model_path else models / args.model
-            try:
-                model_info = checked_model(model_path)
-            except ModelNotReady:
-                preparation_run([sys.executable, str(SCRIPT_DIR / 'download_model.py'), repair_type(model_path, args.model),
-                                '--output', str(model_path)], check=True)
-                model_info = checked_model(model_path)
+            experimental = getattr(args, 'experimental_asr', None)
+            if experimental:
+                from parakeet_profile import fingerprint
+                model_info = dict(fingerprint=fingerprint(experimental.identity))
+                if model_path != experimental.models or prompt:
+                    raise ValueError('Experimental model selection changed')
+            else:
+                try:
+                    model_info = checked_model(model_path)
+                except ModelNotReady:
+                    if getattr(args, "range_guard", None): raise
+                    preparation_run([sys.executable, str(SCRIPT_DIR / 'download_model.py'), repair_type(model_path, args.model),
+                                    '--output', str(model_path)], check=True)
+                    model_info = checked_model(model_path)
+            guard = getattr(args, 'range_guard', None)
+            if guard and (model_info['fingerprint'], checksum) != guard.identity:
+                raise ValueError('Range source or model changed')
             settings = dict(source_sha256=checksum, start=float(args.start), duration=float(duration),
                             frame_every=float(args.frame_every), model=model_info['fingerprint'],
                             language=args.language, prompt=prompt, pipeline_version=7,
                             audio_track=getattr(args,'audio_track',None), audio_channel=getattr(args,'audio_channel',None))
+            import speech_adapter
+            settings["asr"] = experimental.identity if experimental else speech_adapter.policy()
             base_key = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
             selection = []
             def choose_job(latest):
@@ -548,7 +538,19 @@ def prepare(args):
                 target = cleaned_publication(working, directory, recent, job_key)
             else:
                 phase('worker', worker_key=job_key)
-                preparation_run(command, check=True)
+                try:
+                    if experimental:
+                        from lecture import run_job
+                        import imageio_ffmpeg
+                        worker_args = SimpleNamespace(**(vars(args) | dict(video=video, output=working,
+                            model=str(model_path), duration=duration, prepare_only=False, resume=True)))
+                        run_job(worker_args, imageio_ffmpeg.get_ffmpeg_exe())
+                    else:
+                        preparation_run(command, check=True, **(dict(stdout=sys.stderr) if guard else {}))
+                except (subprocess.CalledProcessError, ValueError):
+                    if guard: guard.worker_failure(working)
+                    raise
+                if guard: guard.before_publish(working)
                 phase('publish')
                 recent = read(directory / 'lesson.json')
                 matching = [f for f in recent.get('retired_fragments', []) + recent['prepared_fragments']
@@ -559,7 +561,12 @@ def prepare(args):
         latest = read(directory / 'lesson.json')
         check_local_video(latest['video'])
         source_matches(packet, latest['video']['sha256'])
-        verify_evidence(target, read(target / 'manifest.json'))
+        manifest = read(target / 'manifest.json')
+        verify_evidence(target, manifest)
+        if not args.import_prepared:
+            from parakeet_profile import run_settings
+            if manifest.get('run_settings') != run_settings(settings):
+                raise ValueError('ASR identity changed before activation')
         fragment = {'folder': str(target), 'coverage': packet['coverage'],
                     'source_sha256': packet['source_sha256'],
                     'packet_sha256': file_hash(target / 'tutor_packet.json'),
@@ -605,6 +612,8 @@ def prepare(args):
                 current=latest.get('processing_jobs',{}).get(base_key,{})
                 if current.get('job_key') != job_key:
                     return
+                if getattr(error, 'range_split', False):
+                    current['range_split'] = True
                 current.update(status='interrupted' if isinstance(error, KeyboardInterrupt) else 'failed',
                                error=type(error).__name__ + ': ' + str(error)[:300])
             latest['last_processing_error']=type(error).__name__ + ': ' + str(error)[:300]
@@ -627,7 +636,8 @@ def prepare(args):
 def progress(args):
     directory = lesson_path(args)
     revision = getattr(args, 'homework_revision', None)
-    with file_lock(directory / '.lesson.lock'):
+    from legacy_image import authority_lock
+    with authority_lock(root(args),directory,'.lesson.lock'):
         from spoken_homework import resolve as resolve_homework
         homework = resolve_homework(directory, read(directory / 'lesson.json'))
         if args.stage == 'homework_passed' and not revision:
@@ -639,7 +649,7 @@ def progress(args):
                 raise ValueError('Homework changed; read the current task before saving assessment')
             if homework_integrity(homework) != 'verified':
                 raise ValueError('Homework content changed or is unavailable; attach the trusted task and review again')
-        with closing(db(args)) as connection, connection:
+        with db(args) as connection:
             previous = connection.execute(
                 'SELECT stage,homework_revision FROM progress WHERE lesson=? AND topic=?',
                 (args.lesson, args.topic)).fetchone()
@@ -762,6 +772,9 @@ def make_portable(args):
 
 
 def main():
+    from legacy_image import _LAST
+    from learning_block_store import CommitInterrupted,interruption_details
+    _LAST.set(None)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ['init', 'add-lesson', 'attach', 'prepare', 'progress', 'bind', 'status', 'context', 'frame', 'scan-screen', 'diff-code', 'history', 'make-portable', 'settings', 'resume', 'topic', 'search', 'project-map', 'resource', 'code-stage', 'term-note', 'storage-report', 'download-plan', 'doctor', 'cleanup-plan', 'cleanup-progress', 'cleanup-job', 'fragments', 'intent', 'diagnostic', 'unit', 'learn-unit', 'research', 'project-timeline', 'study-next', 'career', 'career-route', 'program', 'topic-queue', 'ocr-frame', 'compact', 'spoken-homework', 'preparation-status', 'preparation-step', 'preparation-cancel', 'preparation-summary', 'material-status']:
@@ -1080,12 +1093,26 @@ def main():
                 emit(args,getattr(learning_tools,args.command.replace('-','_'))(args))
             else:
                 globals()[args.command.replace('-', '_')](args)
+        if _LAST.get() is not None:sys.stdout.flush()
+    except CommitInterrupted as error:
+        print(json.dumps(interruption_details(error),ensure_ascii=False),file=sys.stderr)
+        sys.exit(2)
     except KeyboardInterrupt as error:
+        if _LAST.get() is not None:
+            print(json.dumps(interruption_details(CommitInterrupted(error,'confirmed',_LAST.get())),ensure_ascii=False),file=sys.stderr)
+            sys.exit(2)
         print(str(error) or 'Подготовка прервана; готовые этапы сохранены.', file=sys.stderr)
         sys.exit(130)
-    except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+    except (ValueError, OSError, RuntimeError, MemoryError, sqlite3.Error, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        if _LAST.get() is not None:
+            print(json.dumps(interruption_details(CommitInterrupted(error,'confirmed',_LAST.get())),ensure_ascii=False),file=sys.stderr)
+            sys.exit(2)
         print('Error:', error, file=sys.stderr)
         sys.exit(1)
+    except BaseException as error:
+        if _LAST.get() is None:raise
+        print(json.dumps(interruption_details(CommitInterrupted(error,'confirmed',_LAST.get())),ensure_ascii=False),file=sys.stderr)
+        sys.exit(2)
 
 
 if __name__ == '__main__':
