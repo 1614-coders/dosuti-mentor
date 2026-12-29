@@ -122,6 +122,72 @@ class ContextRegression(unittest.TestCase):
         self.assertEqual(result['coverage']['end'], 110)
         self.assertTrue(result['coverage']['complete'])
 
+    def test_speech_diagnostics_across_packet_permutations(self):
+        from itertools import permutations
+        from source_integrity import evidence_hashes
+        from evidence_store import open_catalog
+        inputs = [('a', ['uncertain_language', 'possible_repetition'], 'ru', .35),
+                  ('b', ['possible_repetition', 'future_warning'], 'en', .98),
+                  ('c', [], 'ru', .99)]
+        for name, flags, language, confidence in inputs:
+            folder = self.add(name, 0, 40, [(10, 12, 'Same')])
+            rows = course.read(folder/'transcript.json')
+            rows[0].update(asr_warnings=flags, detected_language=language,
+                           language_probability=confidence, asr_start=9 if name == 'b' else 10)
+            course.save(folder/'transcript.json', rows)
+            manifest = course.read(folder/'manifest.json')
+            manifest['evidence_sha256'] = evidence_hashes(folder, manifest, transcript=True)
+            course.save(folder/'manifest.json', manifest)
+            tutor_packet.build_packet(folder)
+            packet = course.read(folder/'tutor_packet.json')
+            if name == 'b':
+                packet['speech'][0]['quality_warnings'].append('future_packet_only')
+            self.save_packet(folder, packet)
+        self.add('other', 0, 40, [(11, 13, 'Alternative'), (15, 17, 'Same')])
+        with open_catalog(self.path, 'lesson-01', start=8, end=20,
+                          cache=self.directory/'cache') as cat:
+            token = cat.seal()
+            records = cat.query(token, kind='speech')['records']
+            raw = [cat.resolve(token, r['id'])['raw'] for r in records]
+            self.assertEqual(len(raw), 5)
+            self.assertEqual([r['asr_warnings'] for r in raw[:3]], [i[1] for i in inputs])
+        data = course.read(self.lesson/'lesson.json')
+        a, b, c, other = data['prepared_fragments']
+        for sources in [(a, c), (a, b, c)]:
+            expected = None
+            for order in permutations(sources):
+                with self.subTest(order=[x['folder'] for x in order]):
+                    data['prepared_fragments'] = [*order, other]
+                    course.save(self.lesson/'lesson.json', data)
+                    result = self.context(8, 12)
+                    event, alternate, repeat = result['speech']
+                    self.assertEqual((alternate['text'], repeat['start']), ('Alternative', 15))
+                    self.assertEqual(len(result['speech_overlaps']), 1)
+                    self.assertFalse(repeat['quality_warnings'])
+                    self.assertIn('individual_asr_segments_require_review', result['warnings'])
+                    self.assertEqual(event['verification'], 'asr_unverified')
+                    flags = set(inputs[0][1])
+                    quality = set(flags)
+                    if b in sources:
+                        flags.add('future_warning')
+                        quality.update(['future_warning', 'future_packet_only',
+                                        'asr_timestamp_clipped_to_coverage'])
+                    self.assertCountEqual(event['asr_warnings'], flags)
+                    self.assertCountEqual(event['quality_warnings'], quality)
+                    self.assertEqual(len(event['provenance']), len(order))
+                    for origin in event['provenance']:
+                        original = course.read(Path(origin['packet_file']))['speech'][0]
+                        self.assertEqual(origin['local_id'], original['id'])
+                        for field in ('detected_language', 'language_probability',
+                                      'asr_warnings', 'quality_warnings', 'asr_start'):
+                            self.assertEqual(origin['diagnostics'][field], original[field])
+                    if b in sources:
+                        self.assertNotIn('detected_language', event)
+                        self.assertIn('detected_language', event['diagnostic_conflicts'])
+                    if expected is None:
+                        expected = result['speech']
+                    self.assertEqual(result['speech'], expected)
+
     def test_identical_events_deduplicate_without_losing_provenance(self):
         for name in ['a', 'b']:
             self.add(name, 0, 60, [(10, 20, 'Same')], [(15, b'image')])

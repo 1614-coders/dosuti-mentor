@@ -125,7 +125,10 @@ def lesson_continuations(units,data):
 
 
 def validate(value,kind):
-    if kind=='practice':
+    if kind=='learning_block':
+        from learning_block_events import validate as validate_block
+        validate_block(value)
+    elif kind=='practice':
         from practice_support import validate as validate_practice
         validate_practice(value)
     elif kind=='lesson_context':
@@ -221,12 +224,19 @@ def _load(path,unit_id=None,compact=False,history_limit=0):
     data=read_json(path,dict(schema=SCHEMA,revision=0,events=[]))
     from learning_segments import event_stream
     schema,revision,events=event_stream(path,data)
-    if schema not in (LEGACY_SCHEMA,SCHEMA) or type(revision) is not int or revision<0:
+    return replay_events(schema,revision,events,unit_id,compact,history_limit)
+
+
+def replay_events(schema,revision,events,unit_id=None,compact=False,history_limit=0):
+    """Shared validated replay for file journals and the existing legacy SQLite authority."""
+    import course
+    from source_integrity import digest
+    if schema not in (LEGACY_SCHEMA,SCHEMA,'unit_learning_v4') or type(revision) is not int or revision<0:
         raise ValueError('Invalid unit learning journal; preserve before repair')
     from collections import deque
     if type(history_limit) is not int or not 0<=history_limit<=100:raise ValueError('history-limit must be 0..100')
     retained=[];latest={};baselines={};count=0;counts={};history=deque(maxlen=history_limit)
-    successful=deque(maxlen=history_limit);successful_count=0;lessons={};tasks={};help_index={};unit_counts={};unit_history={}
+    successful=deque(maxlen=history_limit);successful_count=0;lessons={};tasks={};help_index={};unit_counts={};unit_history={};blocks={};block_commits={}
     for i,event in enumerate(events,1):
         if (not isinstance(event,dict) or set(event)!={'revision','at','unit','unit_sha256','session','type','value'}
                 or type(event['revision']) is not int or event['revision']!=i):raise ValueError('Invalid unit learning history')
@@ -237,6 +247,10 @@ def _load(path,unit_id=None,compact=False,history_limit=0):
         if not apply_lesson_state(lessons,event):raise ValueError('Duplicate lifecycle event in journal')
         from practice_support import replay
         replay(tasks,event,lessons,help_index)
+        if event['type']=='learning_block':
+            if schema!='unit_learning_v4':raise ValueError('Block events require versioned block journal')
+            from learning_block_events import replay as replay_block
+            replay_block(blocks,block_commits,event)
         if schema==LEGACY_SCHEMA and (event['type'] in ('practice','review_decision','lesson_context','lesson_state') or (event['type']=='checkpoint' and 'lesson_id' in event['value']) or (event['type']=='assessment' and set(event['value'])!={'stage','details','question','answer','hints','criteria'} ) or (event['type']=='assessment' and event['value']['stage']=='checked_later')):raise ValueError('New events require unit_learning_v2')
         from adaptive_learning import validate_recheck,validate_event_time
         if event['type']=='assessment' and event['value']['stage']=='checked_later':
@@ -244,6 +258,9 @@ def _load(path,unit_id=None,compact=False,history_limit=0):
             validate_recheck(event,sorted(previous.values(),key=lambda e:e['revision']))
         validate_event_time(event)
         count=i
+        if event['type']=='learning_block':
+            if not compact:retained.append(event)
+            continue
         if event['type']=='assessment':
             for criterion in event['value']['criteria']:baselines[(event['unit'],event['unit_sha256'],criterion)]=event
         if compact:
@@ -270,6 +287,8 @@ def _load(path,unit_id=None,compact=False,history_limit=0):
     if count!=revision:raise ValueError('Invalid unit learning event count')
     if compact:retained=sorted({e['revision']:e for e in latest.values()}.values(),key=lambda e:e['revision'])
     result=dict(schema=schema,revision=revision,events=retained)
+    if blocks:result.update(_blocks=blocks,_block_commits=block_commits)
+    if help_index:result['_help_index']=help_index
     if tasks:result['_practice_tasks']=tasks
     if lessons:result['_lesson_states']=lessons
     if compact and unit_id is not None:result.update(_counts=counts,_history=list(history))
@@ -468,7 +487,7 @@ def learn_unit(args):
                 if lesson_id is not None and 'task_id' in value:
                     task=journal.get('_practice_tasks',{}).get((args.unit_id,unit['content_sha256'],value['task_id']))
                     if task and task.get('lesson_id')!=lesson_id:raise ValueError('Practice task belongs to another lesson')
-                validate_replay(journal.get('_practice_tasks',{}),event,journal.get('_lesson_states',{}))
+                validate_replay(journal.get('_practice_tasks',{}),event,journal.get('_lesson_states',{}),journal.get('_help_index'))
                 trial=dict(journal.get('_lesson_states',{}))
                 if lesson_id in trial:trial[lesson_id]=deepcopy(trial[lesson_id])
                 if apply_lesson_state(trial,event):append(path,event,expected)

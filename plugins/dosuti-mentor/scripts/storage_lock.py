@@ -17,17 +17,17 @@ def locked_stream(path):
 
 
 @contextmanager
-def file_lock(path, timeout=30, create_parent=True, *, directory_fd=None):
+def file_lock(path, timeout=30, create_parent=True, *, directory_fd=None, checkpoint=None):
     path = Path(path)
     if directory_fd is None:
         if create_parent: path.parent.mkdir(parents=True, exist_ok=True)
         stream = path.open('a+b')
     else:
         try:
-            fd = os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            fd = os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK,
                          0o600, dir_fd=directory_fd)
         except FileExistsError:
-            fd = os.open(path.name, os.O_RDWR | os.O_NOFOLLOW, dir_fd=directory_fd)
+            fd = os.open(path.name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
         stream = os.fdopen(fd, 'r+b')
     with stream:
         if directory_fd is not None:
@@ -57,6 +57,8 @@ def file_lock(path, timeout=30, create_parent=True, *, directory_fd=None):
 
         deadline = time.monotonic() + timeout
         while True:
+            if checkpoint is not None:
+                checkpoint()
             try:
                 acquire()
                 break

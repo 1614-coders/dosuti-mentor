@@ -11,7 +11,7 @@ def metric(row, key, predicate):
 
 
 def record_warnings(row):
-    warnings=[]
+    warnings=list(row.get("asr_warnings", ()))
     if not row.get('text','').strip():warnings.append('empty_asr_text')
     if (metric(row,'compression_ratio',lambda v:v>2.4) or
             (metric(row,'avg_logprob',lambda v:v<-1) and metric(row,'no_speech_prob',lambda v:v>.6))):

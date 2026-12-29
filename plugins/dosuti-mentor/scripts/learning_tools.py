@@ -401,7 +401,11 @@ def cursor(args):
     import course as c
     path=learner(args)/'cursor.json'
     try:
-        state=read_json(path)
+        from learning_block_lecture import read_cursor
+        state=read_cursor(args)
+        if state is not None and state['state'] is None and state['revision']==0:
+            return dict(revision=0,state=None,valid=False,reason='no_checkpoint')
+        if state is None:state=read_json(path)
         if state is None:return dict(revision=0,state=None,valid=False,reason='no_checkpoint')
         rev=revision(state)
         stored=state.get('state')
@@ -466,7 +470,8 @@ def resume(args):
         for key in ('topic','recap','next_step','pending_question'):text(value[key],key)
         strings(value['misconceptions'],'misconceptions')
         directory=c.root(args)/'lessons'/value['lesson']
-        with file_lock(directory/'.lesson.lock'):
+        from legacy_image import authority_lock
+        with authority_lock(c.root(args),directory,'.lesson.lock'):
             data=c.read(directory/'lesson.json')
             if 'dependency_topics' in value:
                 from cursor_dependencies import collect, packet_hashes
@@ -481,13 +486,17 @@ def resume(args):
                 from material_dependencies import collect
                 value=dict(value,material_evidence=collect(directory,data,value['dependency_materials']))
             value=dict(value,source_sha256=data['video']['sha256'],packet_hashes=signature,updated=c.now())
-            with file_lock(path.with_suffix('.lock')):
+            with authority_lock(c.root(args),path.parent,'cursor.lock',create=True):
                 if path.exists() and cursor(args).get('reason')=='invalid_checkpoint':
                     raise ValueError('Invalid checkpoint; preserve and repair or archive cursor.json first')
-                old=read_json(path,dict(revision=0))
-                if args.expected_revision!=revision(old):
-                    raise ValueError('Checkpoint changed in another chat; read resume before saving')
-                atomic_json(path,dict(revision=revision(old)+1,state=value))
+                from learning_block_lecture import save_cursor
+                def legacy(tx):
+                    old=tx.read_document('cursor.json') or dict(revision=0)
+                    if args.expected_revision!=revision(old):
+                        raise ValueError('Checkpoint changed in another chat; read resume before saving')
+                    tx.publish_document('cursor.json',dict(revision=revision(old)+1,state=value))
+                save_cursor(args,value,args.expected_revision,legacy)
+
     result=cursor(args)
     from learning_intent import view as intent_view
     result['learning_progress']=intent_view(args)['learning_progress']

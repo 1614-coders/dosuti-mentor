@@ -6,10 +6,10 @@ import os
 from pathlib import Path
 import platform
 import stat
-import subprocess
 import tempfile
 from atomic_files import atomic_json
 from profile_storage import checked
+from preparation_control import check_cancel, run as preparation_run
 from source_integrity import file_hash
 from storage_lock import file_lock
 
@@ -73,7 +73,7 @@ def regular(path):
 
 
 def toolchain():
-    result=subprocess.run(['/usr/bin/xcrun','--find','swiftc'],capture_output=True,text=True,timeout=10)
+    result=preparation_run(['/usr/bin/xcrun','--find','swiftc'],capture_output=True,text=True,timeout=10)
     if result.returncode:raise RuntimeError('Local Swift compiler unavailable: '+result.stderr[-1000:])
     compiler=Path(result.stdout.strip())  # Keep swiftc argv[0]; resolving its symlink changes driver mode.
     if not compiler.is_absolute() or not compiler.is_file():raise RuntimeError('Local Swift compiler unavailable')
@@ -83,7 +83,7 @@ def toolchain():
 
 
 def build(source,binary,modules,compiler):
-    result=subprocess.run(['/usr/bin/swiftc','-module-cache-path',str(modules),str(source),'-o',str(binary)],capture_output=True,text=True,timeout=60)
+    result=preparation_run(['/usr/bin/swiftc','-module-cache-path',str(modules),str(source),'-o',str(binary)],capture_output=True,text=True,timeout=60)
     if result.returncode:raise RuntimeError('Local OCR compiler unavailable: '+result.stderr[-1200:])
 
 
@@ -96,7 +96,7 @@ def executable(source,cache_root=None):
     # Host temp cache is not configured by course metadata. No binary in the course.
     root=private_directory(Path(cache_root) if cache_root is not None else host_root())
     entry=private_directory(root/key);lock=entry/'build.lock';regular(lock)
-    with file_lock(lock,timeout=100):
+    with file_lock(lock,timeout=100,checkpoint=check_cancel):
         regular(lock);private_directory(root);private_directory(entry)
         binary=entry/'vision';manifest=entry/'build.json'
         regular(binary);regular(manifest)
@@ -113,6 +113,7 @@ def executable(source,cache_root=None):
             with tempfile.TemporaryDirectory(prefix='building-',dir=entry) as tmp:
                 staging=Path(tmp)/'vision'
                 build(source,staging,Path(tmp)/'modules',compiler)
+                check_cancel()
                 regular(staging)
                 if not staging.is_file() or not 0<staging.stat().st_size<=50*1024*1024:raise ValueError('Invalid compiled OCR executable')
                 if file_hash(source)!=source_sha:raise ValueError('OCR source changed during compilation')
@@ -122,4 +123,5 @@ def executable(source,cache_root=None):
                     # Never execute an unpublished or half-described build.
                     binary.unlink(missing_ok=True);raise
         if file_hash(source)!=source_sha:raise ValueError('OCR source changed before execution')
+        check_cancel()
         yield binary

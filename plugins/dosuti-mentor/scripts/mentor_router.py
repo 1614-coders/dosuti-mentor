@@ -33,7 +33,8 @@ def route(project=None, *, workspace_root=None, chat=None, home=None, intent,
         return dict(result,status='clarification_required',question='Продолжить объяснение, перейти к практике или закончить на сегодня?')
     context=mentor_context.learning(probe,chat=chat,home=home,action=intent);result['context']=context
     if context['status']!='ready':return dict(result,status=context['status'],diagnostic=context.get('diagnostic'))
-    if intent=='answer' and not context.get('pending_tasks'):
+    open_block=any(b['status']=='open' and b['owner_session']==chat for b in context.get('block_sessions',[]))
+    if intent=='answer' and not context.get('pending_tasks') and not open_block:
         return dict(result,status='clarification_required',question='Какое сохранённое задание проверяем?')
     current=context['current_lesson'] or {}
     workflow=('review-learning' if intent=='knowledge' else 'teach-unit' if current.get('unit') else 'teach-lecture')

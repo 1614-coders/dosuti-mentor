@@ -44,7 +44,7 @@ class MentorHooks(unittest.TestCase):
         portable=json.loads((PLUGIN/'plugin.json').read_text());compat=json.loads((PLUGIN/'.codex-plugin/plugin.json').read_text())
         self.assertEqual(portable['extensions']['com.openai']['hooks'],'./hooks/hooks.json')
         self.assertEqual(compat['hooks'],'./hooks/hooks.json')
-        self.assertEqual(portable['version'],compat['version']);self.assertEqual(portable['version'],'1.0.4')
+        self.assertEqual(portable['version'],compat['version']);self.assertEqual(portable['version'],'1.0.5')
 
     def test_only_previously_discovered_events_and_bounded_command(self):
         c=self.config();self.assertEqual(set(c),{'hooks'});self.assertEqual(set(c['hooks']),{'SessionStart','UserPromptSubmit'})

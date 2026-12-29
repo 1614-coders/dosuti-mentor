@@ -16,24 +16,33 @@ for input in inputs {
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
         request.recognitionLanguages = ["en-US"]
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: input.path) as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              image.width * image.height <= 12_000_000 else {
+            throw NSError(domain: "OCR", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid image"])
+        }
+        let width = Double(image.width), height = Double(image.height)
+        var crop = CGRect(x: 0, y: 0, width: width, height: height)
         if let roi = input.roi {
             guard roi.count == 4, roi.allSatisfy({ $0.isFinite }), roi[0] >= 0, roi[1] >= 0,
                   roi[2] > 0, roi[3] > 0, roi[0]+roi[2] <= 1, roi[1]+roi[3] <= 1 else {
                 throw NSError(domain: "OCR", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid ROI"])
             }
-            // Input ROI: normalized top-left x,y,width,height. Vision uses bottom-left.
-            request.regionOfInterest = CGRect(x: roi[0], y: 1-roi[1]-roi[3], width: roi[2], height: roi[3])
+            crop = CGRect(x: roi[0]*width, y: roi[1]*height,
+                          width: roi[2]*width, height: roi[3]*height).integral.intersection(crop)
         }
-        let handler = VNImageRequestHandler(url: URL(fileURLWithPath: input.path), options: [:])
+        guard let cropped = input.roi == nil ? image : image.cropping(to: crop) else {
+            throw NSError(domain: "OCR", code: 3, userInfo: [NSLocalizedDescriptionKey: "Invalid crop"])
+        }
+        let handler = VNImageRequestHandler(cgImage: cropped, options: [:])
         try handler.perform([request])
         let lines = (request.results ?? []).compactMap { observation -> Line? in
             guard let candidate = observation.topCandidates(1).first else { return nil }
             let r = observation.boundingBox
-            let roi = input.roi ?? [0, 0, 1, 1]
-            // Vision observations are normalized within the requested ROI.
-            let box = Box(x: roi[0] + r.minX * roi[2],
-                          y: roi[1] + (1-r.maxY) * roi[3],
-                          width: r.width * roi[2], height: r.height * roi[3])
+            // Vision returns bottom-left coordinates in the actual cropped pixels.
+            let box = Box(x: (crop.minX + r.minX * crop.width) / width,
+                          y: (crop.minY + (1-r.maxY) * crop.height) / height,
+                          width: r.width * crop.width / width, height: r.height * crop.height / height)
             return Line(text: candidate.string, confidence: candidate.confidence,
                         box: box)
         }

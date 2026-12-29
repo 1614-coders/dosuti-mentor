@@ -87,7 +87,7 @@ class HistoryReadOnly(unittest.TestCase):
         before = self.files()
         self.read()
         self.assertEqual(self.files(), before)
-        with contextlib.closing(course.db(self.f.args())) as db:
+        with course.db(self.f.args()) as db:
             self.assertIn('homework_revision', [r['name'] for r in db.execute('PRAGMA table_info(events)')])
         self.assertEqual(self.read()['events'][0]['details'], '1')
 
@@ -123,7 +123,8 @@ class HistoryReadOnly(unittest.TestCase):
             db.execute('BEGIN IMMEDIATE')
             db.execute("INSERT INTO events VALUES (3,'lesson-01','Topic','explained','new','now')")
             before = self.files()
-            self.assertEqual([r['id'] for r in self.read()['events']], [1])
+            with self.assertRaisesRegex(ValueError,'sidecar'):
+                self.read()
             self.assertEqual(self.files(), before)
             db.commit()
         self.assertEqual([r['id'] for r in self.read()['events']], [3,1])
@@ -142,9 +143,11 @@ class HistoryReadOnly(unittest.TestCase):
 
     def test_writers_close_connections_after_commit_and_rollback(self):
         opened=[];original=course.db
+        @contextlib.contextmanager
         def track(args):
-            connection=original(args);opened.append(connection)
-            return connection
+            with original(args) as connection:
+                opened.append(connection)
+                yield connection
         with patch.object(course,'db',side_effect=track):
             with contextlib.redirect_stdout(io.StringIO()):
                 course.bind(self.f.args(chat='another-chat'))

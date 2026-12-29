@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 import subprocess
 from preparation_control import run as preparation_run
+from preparation_thermal import ACTIVE
 import wave
 import numpy as np
 
@@ -119,7 +120,7 @@ def extract_audio(video, folder, start, duration, media, ffmpeg, audio_track=Non
                 '-ar', '16000', '-t', str(duration), '-c:a', 'pcm_s16le',
                 *(['-threads', str(threads)] if threads else []),
                 *(['-f', 'wav', 'pipe:1'] if storage else [str(target)])],
-                check=True, text=True, process_group=False, timeout=max(120, duration * 10),
+                check=True, text=True, process_group=ACTIVE.get(), timeout=max(120, duration * 10),
                 **(dict(stdout=target,stderr=subprocess.PIPE) if storage else dict(capture_output=True)))
             errors = decoding_errors(result.stderr)
             if errors:
